@@ -266,10 +266,12 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn alternate(&self, node: NodeId) -> Result<NodeId> {
+        let mut has_choice = false;
         let mut selected = None;
         let mut fallback = None;
         for &child in self.tree.children(node) {
             if is_element(self.xml, child, MC, "Choice") {
+                has_choice = true;
                 if fallback.is_some() {
                     return Err(document("AlternateContent Choice follows its Fallback"));
                 }
@@ -292,9 +294,17 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                 if fallback.replace(child).is_some() {
                     return Err(document("multiple AlternateContent fallbacks"));
                 }
-            } else if self.tree.name(child).is_some() {
+            } else if self.tree.name(child).is_some()
+                || self
+                    .tree
+                    .text(child)
+                    .is_some_and(|text| !text.trim_ascii().is_empty())
+            {
                 return Err(document("unexpected AlternateContent child"));
             }
+        }
+        if !has_choice {
+            return Err(document("AlternateContent must have at least one Choice"));
         }
         selected
             .or(fallback)

@@ -878,3 +878,23 @@ fn text_boxes_in_a_field_instruction_stay_out_of_the_current_view() {
         xml.replace("كتب", "كَتَبَ").as_bytes()
     );
 }
+
+#[test]
+fn alternate_content_requires_choices_and_element_only_content() {
+    for content in [
+        "<mc:Fallback><w:r><w:t>بديل</w:t></w:r></mc:Fallback>",
+        "unexpected<mc:Choice Requires='w'/>",
+        "<mc:Choice Requires='w'/><![CDATA[unexpected]]>",
+    ] {
+        let xml = package_xml(&format!(
+            "<w:p xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:AlternateContent>{content}</mc:AlternateContent></w:p>"
+        ));
+        assert!(
+            matches!(
+                transform(&pack(&parts(&xml)), add_fatha),
+                Err(Error::Document(_))
+            ),
+            "{content}"
+        );
+    }
+}
