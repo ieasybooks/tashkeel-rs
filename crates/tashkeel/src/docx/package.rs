@@ -5,7 +5,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use super::xml::{NodeId, ParsedXml, is_element};
+use super::xml::{NodeId, ParsedXml, is_element, is_word};
 use super::{Limits, document};
 use crate::Result;
 
@@ -18,10 +18,10 @@ const REL_BASES: [&str; 2] = [
 const MAIN_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 
-pub(super) struct StoryPart {
+struct StoryPart {
     // Resolved package references use ASCII-canonical names throughout.
-    pub(super) name: String,
-    pub(super) root: &'static str,
+    name: String,
+    root: &'static str,
 }
 
 pub(super) struct Package<'a> {
@@ -131,11 +131,31 @@ impl<'a> Package<'a> {
         })
     }
 
-    pub(super) fn inflated_size(&self) -> usize {
-        self.inflated_size
+    pub(super) fn edit_stories(
+        mut self,
+        mut edit: impl FnMut(&ParsedXml, &[u8]) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Vec<u8>> {
+        let mut changed = BTreeMap::new();
+        for part in self.stories()? {
+            let original = self.read_part(&part.name)?;
+            let xml = ParsedXml::parse(&original, self.limits)?;
+            if !is_word(&xml, ParsedXml::ROOT, part.root) {
+                return Err(document(format!("invalid root element in {}", part.name)));
+            }
+            if let Some(updated) = edit(&xml, &original)? {
+                self.inflated_size = self
+                    .inflated_size
+                    .checked_sub(original.len())
+                    .and_then(|size| size.checked_add(updated.len()))
+                    .filter(|&size| size <= self.limits.max_total_uncompressed_bytes)
+                    .ok_or_else(|| document("edited package exceeds the inflated size limit"))?;
+                changed.insert(part.name, updated);
+            }
+        }
+        self.write(&changed)
     }
 
-    pub(super) fn read_part(&mut self, name: &str) -> Result<Vec<u8>> {
+    fn read_part(&mut self, name: &str) -> Result<Vec<u8>> {
         let index = *self
             .entries
             .get(name)
@@ -216,7 +236,7 @@ impl<'a> Package<'a> {
         Ok(relationships)
     }
 
-    pub(super) fn stories(&mut self) -> Result<Vec<StoryPart>> {
+    fn stories(&mut self) -> Result<Vec<StoryPart>> {
         let types = self.content_types()?;
         let root_rels = self.relationships("")?;
         let mut main = root_rels
@@ -319,12 +339,9 @@ impl<'a> Package<'a> {
         })
     }
 
-    pub(super) fn write(
-        mut self,
-        original: &[u8],
-        changed: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<Vec<u8>> {
+    fn write(mut self, changed: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         if changed.is_empty() {
+            let original = self.archive.into_inner().into_inner();
             if original.len() > self.limits.max_output_bytes {
                 return Err(document("DOCX exceeds the output size limit"));
             }

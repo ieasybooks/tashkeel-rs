@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{Error, Model, Result, inference::CATT_POSITIONS};
+use crate::{Error, Model, Result};
 
 use super::{is_arabic_letter, is_tashkeel};
 
@@ -33,11 +33,7 @@ pub(crate) struct TokenCounter {
 
 impl Tokenizer {
     pub(crate) fn new(model: Model) -> Result<Self> {
-        let json = match model {
-            Model::Shakkelha => include_str!("../../data/shakkelha.json"),
-            Model::Catt => include_str!("../../data/catt.json"),
-        };
-        let vocabulary: Vocabulary = serde_json::from_str(json)?;
+        let vocabulary: Vocabulary = serde_json::from_str(model.vocabulary())?;
         let classes = (0..model.class_count())
             .map(|index| {
                 vocabulary.classes.get(&index).cloned().ok_or_else(|| {
@@ -61,12 +57,8 @@ impl Tokenizer {
         })
     }
 
-    pub(crate) fn position_limit(&self) -> usize {
-        match self.model {
-            Model::Shakkelha => usize::MAX - 2,
-            // Encoder-only CATT does not pass BOS or EOS to the encoder.
-            Model::Catt => CATT_POSITIONS,
-        }
+    pub(crate) fn fits(&self, counter: TokenCounter) -> bool {
+        counter.positions <= self.model.position_limit()
     }
 
     pub(crate) fn count_after(&self, mut counter: TokenCounter, c: char) -> TokenCounter {

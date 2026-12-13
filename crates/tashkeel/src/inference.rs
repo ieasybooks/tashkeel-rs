@@ -1,66 +1,16 @@
 //! Synchronous CPU inference using dynamically loaded ONNX Runtime.
 
 use std::{
-    fmt,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    str::FromStr,
 };
 
 use crate::{
-    Error, Result,
+    Error, Model, Result,
     text::{self, tokenizer::Tokenizer},
 };
 
 mod runtime;
-
-pub(crate) const CATT_POSITIONS: usize = 1024;
-
-/// Supported model architectures and their embedded vocabularies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum Model {
-    /// Shakkelha normalized, big-data, average-of-20 bidirectional LSTM model.
-    Shakkelha,
-    /// CATT encoder-only transformer and its classification head.
-    Catt,
-}
-
-impl Model {
-    pub(crate) const fn class_count(self) -> usize {
-        match self {
-            Self::Shakkelha => 19,
-            Self::Catt => 18,
-        }
-    }
-
-    /// Stable model identifier used in cache directories and configuration.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Shakkelha => "shakkelha",
-            Self::Catt => "catt",
-        }
-    }
-}
-
-impl fmt::Display for Model {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Model {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "shakkelha" => Ok(Self::Shakkelha),
-            "catt" => Ok(Self::Catt),
-            _ => Err(Error::InvalidInput(format!(
-                "unknown model {value:?}; expected shakkelha or catt"
-            ))),
-        }
-    }
-}
 
 /// Resource and text-chunking options for one diacritizer.
 #[derive(Clone, Debug)]

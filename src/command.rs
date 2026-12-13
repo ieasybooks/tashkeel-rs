@@ -2,17 +2,35 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use usage_rs::ValidationError;
 use usage_rs::embedded::{Exit, Outcome};
 use usage_rs::install::{Env, Loading, OnForeign, Wrote};
 
-use crate::cli::{Cli, Command, Completions, ModelCommand};
-use crate::document::{self, nonempty_path};
+use crate::cli::{Args, Cli, Command, Completions, Download, ModelCommand};
+use crate::document::Source;
+use crate::setup::ModelSetup;
+
+pub(crate) enum Action {
+    Diacritize(Conversion),
+    List,
+    Download(Download),
+    Completions(Completions),
+    Spec,
+}
+
+pub(crate) struct Conversion {
+    pub source: Source,
+    pub setup: ModelSetup,
+    pub output: Option<PathBuf>,
+    pub force: bool,
+    pub quiet: bool,
+}
 
 /// Expand argument files and let Usage render help and validation errors.
-pub(crate) fn parse() -> Result<Command, ExitCode> {
+pub(crate) fn parse() -> Result<Action, ExitCode> {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Shell completion words are unfinished input; never expand their @files.
     if let Some(answer) = Cli::completion_request(&argv) {
@@ -36,7 +54,7 @@ pub(crate) fn parse() -> Result<Command, ExitCode> {
     }
     let argv: Vec<_> = argv.iter().map(OsString::as_os_str).collect();
     if Cli::spec_request(&argv).is_some() {
-        return Ok(Command::Spec);
+        return Ok(Action::Spec);
     }
     match usage_rs::embedded::outcome(Cli::spec(), Cli::command(), &argv, parse_from) {
         Outcome::Parsed(command) => Ok(command),
@@ -44,21 +62,32 @@ pub(crate) fn parse() -> Result<Command, ExitCode> {
     }
 }
 
-fn parse_from<'v>(argv: &[&'v OsStr]) -> Result<Command, usage_rs::Error<'static, 'v>> {
-    let cli = Cli::parse_from(argv)?;
-    if let Command::Diacritize(args) = &cli.command {
-        validate(args).map_err(ValidationError::into_parse_error)?;
+fn parse_from<'v>(words: &[&'v OsStr]) -> Result<Action, usage_rs::Error<'static, 'v>> {
+    match Cli::parse_from(words)?.command {
+        Command::Diacritize(args) => conversion(*args)
+            .map(Action::Diacritize)
+            .map_err(ValidationError::into_parse_error),
+        Command::Models(models) => match models.command {
+            ModelCommand::List => Ok(Action::List),
+            ModelCommand::Download(args) => {
+                nonempty_path("--cache-dir", args.cache_dir.as_deref())
+                    .map_err(ValidationError::into_parse_error)?;
+                Ok(Action::Download(args))
+            }
+        },
+        Command::Completions(args) => Ok(Action::Completions(args)),
+        Command::Spec => Ok(Action::Spec),
     }
-    if let Command::Models(models) = &cli.command
-        && let ModelCommand::Download(args) = &models.command
-    {
-        nonempty_path("--cache-dir", args.cache_dir.as_deref())
-            .map_err(ValidationError::into_parse_error)?;
-    }
-    Ok(cli.command)
 }
 
-fn validate(args: &crate::cli::Args) -> Result<(), ValidationError> {
+fn nonempty_path(flag: &'static str, path: Option<&Path>) -> Result<(), ValidationError> {
+    if path.is_some_and(|path| path.as_os_str().is_empty()) {
+        return Err(ValidationError::field(flag).reason("must not be an empty path"));
+    }
+    Ok(())
+}
+
+fn conversion(args: Args) -> Result<Conversion, ValidationError> {
     for (flag, value) in [
         ("--threads", args.threads),
         ("--chunk-size", args.chunk_size),
@@ -77,7 +106,26 @@ fn validate(args: &crate::cli::Args) -> Result<(), ValidationError> {
     nonempty_path("--model-dir", args.model_dir.as_deref())?;
     nonempty_path("--cache-dir", args.cache_dir.as_deref())?;
     nonempty_path("--ort-library", args.ort_library.as_deref())?;
-    document::validate_paths(args)
+    let source = Source::select(args.input, args.text)?;
+    nonempty_path("--output", args.output.as_deref())?;
+    source.check_output(args.output.as_deref())?;
+    Ok(Conversion {
+        source,
+        output: args.output,
+        force: args.force,
+        quiet: args.quiet,
+        setup: ModelSetup {
+            model: args.model,
+            model_dir: args.model_dir,
+            cache_dir: args.cache_dir,
+            offline: args.offline,
+            options: tashkeel::InferenceOptions {
+                threads: args.threads,
+                chunk_size: args.chunk_size,
+                runtime_path: args.ort_library,
+            },
+        },
+    })
 }
 
 fn print_exit(exit: &Exit) -> ExitCode {
