@@ -96,20 +96,19 @@ fn special_classes_never_delete_base_characters_or_shift_labels() {
 fn chunks_preserve_source_and_prefer_sentences_then_words() {
     let tokenizer = Tokenizer::new(Model::Catt).unwrap();
     let source = "أول ثان.\r\nنص عربي طويل؟\tآخر";
-    let parts = chunks(source, 10, &tokenizer);
+    let parts: Vec<_> = chunks(source, 10, &tokenizer).collect();
     assert_eq!(parts.concat(), source);
     assert!(parts.iter().all(|s| s.chars().count() <= 10));
     assert_eq!(
         parts,
         ["أول ثان.", "\r", "\n", "نص عربي ", "طويل؟", "\tآخر"]
     );
-    assert_eq!(chunks("", 500, &tokenizer), [] as [&str; 0]);
-    assert_eq!(chunks("بَتُ🙂 abc", 2, &tokenizer).concat(), "بَتُ🙂 abc");
-    assert!(
-        chunks("بَتُ🙂 abc", 2, &tokenizer)
-            .iter()
-            .all(|s| s.chars().count() <= 2)
+    assert_eq!(chunks("", 500, &tokenizer).next(), None);
+    assert_eq!(
+        chunks("بَتُ🙂 abc", 2, &tokenizer).collect::<String>(),
+        "بَتُ🙂 abc"
     );
+    assert!(chunks("بَتُ🙂 abc", 2, &tokenizer).all(|s| s.chars().count() <= 2));
 }
 
 #[test]
@@ -122,7 +121,7 @@ fn catt_position_limit_counts_expansions_and_never_splits_source_scalars() {
         "ﷺ".repeat(100),
         format!("{}ـ\tب", "ب".repeat(1024)),
     ] {
-        let parts = chunks(&source, 10_000, &tokenizer);
+        let parts: Vec<_> = chunks(&source, 10_000, &tokenizer).collect();
         assert_eq!(parts.concat(), source);
         assert!(
             parts
@@ -130,11 +129,11 @@ fn catt_position_limit_counts_expansions_and_never_splits_source_scalars() {
                 .all(|part| tokenizer.encode(part).ids.len() <= 1024)
         );
     }
-    assert_eq!(chunks(&"ب".repeat(1024), 10_000, &tokenizer).len(), 1);
-    assert_eq!(chunks(&"ب".repeat(1025), 10_000, &tokenizer).len(), 2);
-    assert_eq!(chunks(&"ﻻ".repeat(512), 10_000, &tokenizer).len(), 1);
+    assert_eq!(chunks(&"ب".repeat(1024), 10_000, &tokenizer).count(), 1);
+    assert_eq!(chunks(&"ب".repeat(1025), 10_000, &tokenizer).count(), 2);
+    assert_eq!(chunks(&"ﻻ".repeat(512), 10_000, &tokenizer).count(), 1);
     let shakkelha = Tokenizer::new(Model::Shakkelha).unwrap();
-    assert_eq!(chunks(&"ب".repeat(2000), 3000, &shakkelha).len(), 1);
+    assert_eq!(chunks(&"ب".repeat(2000), 3000, &shakkelha).count(), 1);
 }
 
 #[test]

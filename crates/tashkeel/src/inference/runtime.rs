@@ -9,7 +9,10 @@ use ort::{
     value::{Outlet, Tensor, TensorElementType, ValueType},
 };
 
-use crate::{Error, InferenceOptions, Model, Result};
+use super::CATT_POSITIONS;
+use crate::{Error, InferenceOptions, Model, Result, models};
+
+const CATT_WIDTH: i64 = 512;
 
 #[cfg(windows)]
 #[path = "windows_runtime.rs"]
@@ -196,12 +199,8 @@ impl Backend {
         options: &InferenceOptions,
         host_environment: Option<&Environment>,
     ) -> Result<Self> {
-        let names: &[&str] = match model {
-            Model::Shakkelha => &["model.onnx"],
-            Model::Catt => &["encoder.onnx", "decoder.onnx"],
-        };
-        for name in names {
-            let path = directory.join(name);
+        for file in models::files(model) {
+            let path = directory.join(file.name);
             if !path.is_file() {
                 return Err(Error::Model(format!(
                     "missing model file {}",
@@ -213,10 +212,14 @@ impl Backend {
             Some(environment) => environment.clone(),
             None => environment(options)?,
         };
+        let classes = i64::try_from(model.class_count()).map_err(failure)?;
         match model {
             Model::Shakkelha => {
-                let session =
-                    session(&environment, &directory.join("model.onnx"), options.threads)?;
+                let session = session(
+                    &environment,
+                    &directory.join(models::SHAKKELHA.name),
+                    options.threads,
+                )?;
                 if session.inputs().len() != 1 {
                     return Err(failure("Shakkelha must have exactly one input"));
                 }
@@ -226,18 +229,18 @@ impl Backend {
                     TensorElementType::Int64,
                     &[1, -1],
                 )?;
-                single_output(&session, 19)?;
+                single_output(&session, classes)?;
                 Ok(Self::Shakkelha(Box::new(session)))
             }
             Model::Catt => {
                 let encoder = session(
                     &environment,
-                    &directory.join("encoder.onnx"),
+                    &directory.join(models::CATT_ENCODER.name),
                     options.threads,
                 )?;
                 let decoder = session(
                     &environment,
-                    &directory.join("decoder.onnx"),
+                    &directory.join(models::CATT_DECODER.name),
                     options.threads,
                 )?;
                 if encoder.inputs().len() != 2 || decoder.inputs().len() != 1 {
@@ -252,14 +255,14 @@ impl Backend {
                     TensorElementType::Bool,
                     &[1, 1, -1, -1],
                 )?;
-                single_output(&encoder, 512)?;
+                single_output(&encoder, CATT_WIDTH)?;
                 outlet(
                     decoder.inputs(),
                     "enc_src",
                     TensorElementType::Float32,
-                    &[1, -1, 512],
+                    &[1, -1, CATT_WIDTH],
                 )?;
-                single_output(&decoder, 18)?;
+                single_output(&decoder, classes)?;
                 Ok(Self::Catt {
                     encoder: Box::new(encoder),
                     decoder: Box::new(decoder),
@@ -268,7 +271,7 @@ impl Backend {
         }
     }
 
-    pub(super) fn predict(&mut self, ids: &[i64], classes: usize) -> Result<Vec<usize>> {
+    pub(super) fn predict(&mut self, ids: &[i64]) -> Result<Vec<usize>> {
         if ids.is_empty() {
             return Err(failure("cannot infer an empty token sequence"));
         }
@@ -279,13 +282,13 @@ impl Backend {
                     .run(ort::inputs!["input_ids" => &input])
                     .map_err(failure)?;
                 let (shape, scores) = output[0].try_extract_tensor::<f32>().map_err(failure)?;
-                predictions(shape, scores, ids.len(), classes)
+                predictions(shape, scores, ids.len(), Model::Shakkelha.class_count())
             }
             Self::Catt { encoder, decoder } => {
-                if ids.len() > 1024 {
-                    return Err(failure(
-                        "CATT supports at most 1024 normalized positions per chunk",
-                    ));
+                if ids.len() > CATT_POSITIONS {
+                    return Err(failure(format!(
+                        "CATT supports at most {CATT_POSITIONS} normalized positions per chunk"
+                    )));
                 }
                 // There is no padding at batch one, so the full attention mask
                 // is true. Do not impose a causal mask on this encoder.
@@ -298,20 +301,19 @@ impl Backend {
                     .run(ort::inputs!["src" => &input, "src_mask" => &mask])
                     .map_err(failure)?;
                 let (shape, _) = encoded[0].try_extract_tensor::<f32>().map_err(failure)?;
-                check_shape(shape, ids.len(), 512)?;
+                check_shape(shape, ids.len(), CATT_WIDTH)?;
                 let output = decoder
                     .run(ort::inputs!["enc_src" => &encoded[0]])
                     .map_err(failure)?;
                 let (shape, scores) = output[0].try_extract_tensor::<f32>().map_err(failure)?;
-                predictions(shape, scores, ids.len(), classes)
+                predictions(shape, scores, ids.len(), Model::Catt.class_count())
             }
         }
     }
 }
 
-fn check_shape(shape: &[i64], positions: usize, classes: usize) -> Result<()> {
+fn check_shape(shape: &[i64], positions: usize, classes: i64) -> Result<()> {
     let positions = i64::try_from(positions).map_err(failure)?;
-    let classes = i64::try_from(classes).map_err(failure)?;
     if shape != [1, positions, classes] {
         return Err(failure(format!(
             "unexpected output shape {shape:?}; expected [1, {positions}, {classes}]"
@@ -326,7 +328,7 @@ fn predictions(
     positions: usize,
     classes: usize,
 ) -> Result<Vec<usize>> {
-    check_shape(shape, positions, classes)?;
+    check_shape(shape, positions, i64::try_from(classes).map_err(failure)?)?;
     if classes == 0
         || positions.checked_mul(classes) != Some(scores.len())
         || scores.iter().any(|x| !x.is_finite())

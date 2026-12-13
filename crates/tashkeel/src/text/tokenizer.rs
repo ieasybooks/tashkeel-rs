@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{Error, Model, Result};
+use crate::{Error, Model, Result, inference::CATT_POSITIONS};
 
 use super::{is_arabic_letter, is_tashkeel};
 
@@ -33,12 +33,12 @@ pub(crate) struct TokenCounter {
 
 impl Tokenizer {
     pub(crate) fn new(model: Model) -> Result<Self> {
-        let (json, class_count) = match model {
-            Model::Shakkelha => (include_str!("../../data/shakkelha.json"), 19),
-            Model::Catt => (include_str!("../../data/catt.json"), 18),
+        let json = match model {
+            Model::Shakkelha => include_str!("../../data/shakkelha.json"),
+            Model::Catt => include_str!("../../data/catt.json"),
         };
         let vocabulary: Vocabulary = serde_json::from_str(json)?;
-        let classes = (0..class_count)
+        let classes = (0..model.class_count())
             .map(|index| {
                 vocabulary.classes.get(&index).cloned().ok_or_else(|| {
                     Error::Model(format!("embedded {model} vocabulary lacks class {index}"))
@@ -61,33 +61,18 @@ impl Tokenizer {
         })
     }
 
-    pub(crate) fn class_count(&self) -> usize {
-        self.classes.len()
-    }
-
     pub(crate) fn position_limit(&self) -> usize {
         match self.model {
             Model::Shakkelha => usize::MAX - 2,
             // Encoder-only CATT does not pass BOS or EOS to the encoder.
-            Model::Catt => 1024,
+            Model::Catt => CATT_POSITIONS,
         }
     }
 
     pub(crate) fn count_after(&self, mut counter: TokenCounter, c: char) -> TokenCounter {
-        if is_tashkeel(c) {
-            return counter;
-        }
-        if self.model == Model::Shakkelha {
-            counter.positions += 1;
-        } else {
-            for normalized in normalize_catt(c).chars() {
-                if normalized == ' ' {
-                    counter.pending_space = counter.positions > 0;
-                } else {
-                    counter.positions += 1 + usize::from(counter.pending_space);
-                    counter.pending_space = false;
-                }
-            }
+        match self.model {
+            Model::Catt => counter.catt(c, |_, _| {}),
+            Model::Shakkelha => counter.positions += usize::from(!is_tashkeel(c)),
         }
         counter
     }
@@ -107,23 +92,11 @@ impl Tokenizer {
             }
             encoded.push(2, None);
         } else {
-            let mut pending_space = false;
+            let mut counter = TokenCounter::default();
             for (offset, c) in text.char_indices() {
-                let normalized = normalize_catt(c);
-                // A ligature with multiple letters has no lossless place for
-                // internal marks. Keep its tokens as context, with no targets.
-                let safe = normalized.chars().count() == 1;
-                for letter in normalized.chars() {
-                    if letter == ' ' {
-                        pending_space = !encoded.ids.is_empty();
-                    } else {
-                        if pending_space {
-                            encoded.push(self.characters[&' '], None);
-                            pending_space = false;
-                        }
-                        encoded.push(self.characters[&letter], safe.then_some(offset));
-                    }
-                }
+                counter.catt(c, |letter, target| {
+                    encoded.push(self.characters[&letter], target.then_some(offset));
+                });
             }
         }
         encoded
@@ -176,34 +149,44 @@ impl Encoded {
     }
 }
 
-/// Normalization is used for model input only. Unknown characters separate
-/// words; tatweel, dagger alif and replaced tashkeel consume no positions.
-fn normalize_catt(c: char) -> String {
-    if is_tashkeel(c) || matches!(c, '\u{0640}' | '\u{0670}') {
-        return String::new();
-    }
-    if c == '\u{0671}' {
-        return "ا".into();
-    }
-    if is_arabic_letter(c) {
-        return c.to_string();
-    }
-    if matches!(c, '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}') {
-        return c
-            .to_string()
-            .nfkc()
-            .filter_map(|letter| {
-                if is_tashkeel(letter) || matches!(letter, '\u{0640}' | '\u{0670}') {
-                    None
-                } else if is_arabic_letter(letter) {
-                    Some(letter)
-                } else if letter == '\u{0671}' {
-                    Some('ا')
-                } else {
-                    Some(' ')
+impl TokenCounter {
+    // Use the same normalized positions for chunk limits and model inputs.
+    fn catt(&mut self, c: char, mut emit: impl FnMut(char, bool)) {
+        let mut push = |letter, target| {
+            if letter == ' ' {
+                self.pending_space = self.positions > 0;
+                return;
+            }
+            if self.pending_space {
+                emit(' ', false);
+                self.positions += 1;
+                self.pending_space = false;
+            }
+            emit(letter, target);
+            self.positions += 1;
+        };
+        if matches!(c, '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}') {
+            // Keep multi-letter ligatures as context. Their internal marks
+            // cannot be placed safely on one original scalar.
+            let mut letters = c.nfkc().filter_map(catt_letter).peekable();
+            if let Some(first) = letters.next() {
+                push(first, letters.peek().is_none());
+                for letter in letters {
+                    push(letter, false);
                 }
-            })
-            .collect();
+            }
+        } else if let Some(letter) = catt_letter(c) {
+            push(letter, true);
+        }
     }
-    " ".into()
+}
+
+fn catt_letter(c: char) -> Option<char> {
+    match c {
+        '\u{0640}' | '\u{0670}' => None,
+        '\u{0671}' => Some('ا'),
+        c if is_tashkeel(c) => None,
+        c if is_arabic_letter(c) => Some(c),
+        _ => Some(' '),
+    }
 }
