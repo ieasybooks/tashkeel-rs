@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "tashkeel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading",
  "ort",
@@ -1526,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "tashkeel-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ctrlc",
