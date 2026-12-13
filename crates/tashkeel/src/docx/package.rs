@@ -1,13 +1,11 @@
-//! ZIP 9 is deliberately the only ZIP reader used on untrusted input. Do not
-//! replace this with docxml's unbounded OPC reader (which depends on ZIP 7).
+//! Bounded package I/O and discovery of Word document parts.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
-use docxml::xml::XmlTree;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use super::xml::{ParsedXml, is_element};
+use super::xml::{NodeId, ParsedXml, is_element};
 use super::{Limits, document};
 use crate::Result;
 
@@ -172,33 +170,32 @@ impl<'a> Package<'a> {
         }
         let bytes = self.read_part(&part)?;
         let xml = ParsedXml::parse(&bytes, self.limits)?;
-        let tree = &xml.tree;
-        if !is_element(&xml, tree.root(), RELS, "Relationships") {
+        if !is_element(&xml, ParsedXml::ROOT, RELS, "Relationships") {
             return Err(document("invalid package relationships root"));
         }
         let mut ids = HashSet::new();
         let mut relationships = Vec::new();
-        for &node in tree.children(tree.root()) {
-            if tree.name(node).is_none() {
+        for &node in xml.children(ParsedXml::ROOT) {
+            if xml.name(node).is_none() {
                 continue;
             }
             if !is_element(&xml, node, RELS, "Relationship") {
                 return Err(document("unexpected element in package relationships"));
             }
-            let id = required(tree, node, "Id")?;
+            let id = required(&xml, node, "Id")?;
             if !ids.insert(id) {
                 return Err(document("duplicate relationship identifier"));
             }
-            let kind = required(tree, node, "Type")?.to_owned();
+            let kind = required(&xml, node, "Type")?.to_owned();
             if kind.contains("/digital-signature/") {
                 return Err(document("digitally signed DOCX packages are unsupported"));
             }
-            let external = match tree.attr(node, "TargetMode") {
+            let external = match xml.attr(node, "TargetMode") {
                 None | Some("Internal") => false,
                 Some("External") => true,
                 Some(_) => return Err(document("unknown relationship target mode")),
             };
-            let target = required(tree, node, "Target")?;
+            let target = required(&xml, node, "Target")?;
             let target = if external {
                 target.to_owned()
             } else {
@@ -285,22 +282,21 @@ impl<'a> Package<'a> {
     fn content_types(&mut self) -> Result<ContentTypes> {
         let bytes = self.read_part("[content_types].xml")?;
         let xml = ParsedXml::parse(&bytes, self.limits)?;
-        let tree = &xml.tree;
-        if !is_element(&xml, tree.root(), TYPES, "Types") {
+        if !is_element(&xml, ParsedXml::ROOT, TYPES, "Types") {
             return Err(document("invalid package content-types root"));
         }
         let mut overrides = BTreeMap::new();
         let mut defaults = BTreeMap::new();
-        for &node in tree.children(tree.root()) {
-            if tree.name(node).is_none() {
+        for &node in xml.children(ParsedXml::ROOT) {
+            if xml.name(node).is_none() {
                 continue;
             }
-            let content_type = required(tree, node, "ContentType")?.to_owned();
+            let content_type = required(&xml, node, "ContentType")?.to_owned();
             if content_type.contains("digital-signature") {
                 return Err(document("digitally signed DOCX packages are unsupported"));
             }
             if is_element(&xml, node, TYPES, "Override") {
-                let name = required(tree, node, "PartName")?;
+                let name = required(&xml, node, "PartName")?;
                 if !name.starts_with('/') {
                     return Err(document("content-type part names must be absolute"));
                 }
@@ -309,7 +305,7 @@ impl<'a> Package<'a> {
                     return Err(document("duplicate content-type override"));
                 }
             } else if is_element(&xml, node, TYPES, "Default") {
-                let extension = required(tree, node, "Extension")?.to_ascii_lowercase();
+                let extension = required(&xml, node, "Extension")?.to_ascii_lowercase();
                 if defaults.insert(extension, content_type).is_some() {
                     return Err(document("duplicate content-type extension"));
                 }
@@ -369,7 +365,7 @@ impl<'a> Package<'a> {
     }
 }
 
-fn required<'a>(tree: &'a XmlTree, node: docxml::xml::NodeId, name: &str) -> Result<&'a str> {
+fn required<'a>(tree: &'a ParsedXml, node: NodeId, name: &str) -> Result<&'a str> {
     tree.attr(node, name)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| document(format!("missing package attribute: {name}")))
