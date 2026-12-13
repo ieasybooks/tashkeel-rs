@@ -929,3 +929,29 @@ fn xml_bom_is_retained_and_does_not_shift_text_edits() {
         assert_eq!(unpack(&output)["word/document.xml"], expected.as_bytes());
     }
 }
+
+#[test]
+fn validates_namespace_bindings_and_xml_names_before_editing() {
+    for body in [
+        "<w:p xmlns:xml='urn:invalid'/>",
+        "<w:p xmlns:xmlns='urn:invalid'/>",
+        "<w:p xmlns:q=''/>",
+        "<w:p xmlns:q='http://www.w3.org/2000/xmlns/'/>",
+        "<w:p xmlns='http://www.w3.org/XML/1998/namespace'/>",
+        "<w:3p/>",
+        "<w:p @a='x'/>",
+        "<w:p a='<'/>",
+    ] {
+        assert!(
+            matches!(
+                transform(&pack(&parts(&package_xml(body))), add_fatha),
+                Err(Error::Document(_))
+            ),
+            "{body}"
+        );
+    }
+    let input = pack(&parts(&package_xml(
+        "<w:p xmlns:xml='http://www.w3.org/XML/1998/namespace' xmlns:لغة='urn:test'><لغة:سطر_1 xml:space='preserve' لغة:حرف='&lt;'/><other xmlns=''/></w:p>",
+    )));
+    assert_eq!(transform(&input, add_fatha).unwrap(), input);
+}

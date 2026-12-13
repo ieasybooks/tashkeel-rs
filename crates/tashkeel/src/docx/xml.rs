@@ -16,6 +16,7 @@ pub(super) const WORD: [&str; 2] = [
 ];
 pub(super) const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 const MAX_NAMESPACE_DECLARATION_BYTES: usize = 1024;
 
 pub(super) struct ParsedXml {
@@ -247,6 +248,9 @@ fn check_attribute_count(element: &quick_xml::events::BytesStart<'_>, limit: usi
         }
         let attribute =
             attribute.map_err(|err| document(format!("invalid XML attribute: {err}")))?;
+        if attribute.value.contains(&b'<') {
+            return Err(document("literal < in XML attribute"));
+        }
         let name = attribute.key.as_ref();
         // Inherited namespace URIs participate in expanded-name comparisons.
         // Bound their size before parsing/indexing so one enormous declaration
@@ -386,16 +390,50 @@ fn namespace_index(tree: &XmlTree) -> HashMap<NodeId, HashMap<String, String>> {
     namespaces
 }
 
+// XML 1.0, productions 4 and 4a, excluding the namespace separator.
+// https://www.w3.org/TR/xml/#NT-NameStartChar
+fn valid_ncname(name: &str) -> bool {
+    fn start(c: char) -> bool {
+        matches!(c, 'a'..='z' | 'A'..='Z' | '_'
+            | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}'
+            | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}'
+            | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}'
+            | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
+    }
+    let mut chars = name.chars();
+    chars.next().is_some_and(start) && chars.all(|c| {
+        start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+    })
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    let (prefix, local) = split_name(name);
+    if !valid_ncname(local) || !prefix.is_none_or(valid_ncname) {
+        return Err(document("invalid XML qualified name"));
+    }
+    Ok(())
+}
+
 fn validate_namespaces(xml: &ParsedXml, node: NodeId) -> Result<()> {
     let tree = &xml.tree;
     let Some(name) = tree.name(node) else {
         return Ok(());
     };
+    validate_name(name)?;
     resolve_name(xml, node, name, true)?;
     let mut names = HashSet::new();
     for (name, value) in tree.attrs(node) {
         validate_characters(value)?;
+        validate_name(name)?;
         if name == "xmlns" || name.starts_with("xmlns:") {
+            let prefix = name.strip_prefix("xmlns:");
+            if prefix == Some("xmlns")
+                || value == XMLNS
+                || (prefix == Some("xml")) != (value == XML)
+                || (prefix.is_some() && value.is_empty())
+            {
+                return Err(document("invalid XML namespace binding"));
+            }
             continue;
         }
         let expanded = resolve_name(xml, node, name, false)?;
@@ -413,9 +451,6 @@ fn resolve_name<'a>(
     default: bool,
 ) -> Result<(&'a str, &'a str)> {
     let (prefix, local) = split_name(name);
-    if local.is_empty() || local.contains(':') || prefix == Some("") {
-        return Err(document("invalid XML qualified name"));
-    }
     let namespace = match prefix {
         Some("xml") => XML,
         Some(prefix) => xml
