@@ -860,3 +860,21 @@ fn stops_when_retained_edits_alone_exceed_the_xml_budget() {
     assert!(matches!(result, Err(Error::Document(_))));
     assert!(calls <= 2, "stored {calls} expanded paragraphs");
 }
+
+#[test]
+fn text_boxes_in_a_field_instruction_stay_out_of_the_current_view() {
+    let xml = package_xml(
+        "<w:p><w:r><w:fldChar w:fldCharType='begin'/><w:pict><w:txbxContent><w:p><w:r><w:t>مخفي</w:t></w:r></w:p></w:txbxContent></w:pict><w:fldChar w:fldCharType='separate'/><w:t>كتب</w:t><w:fldChar w:fldCharType='end'/></w:r></w:p>",
+    );
+    let mut calls = Vec::new();
+    let output = transform(&pack(&parts(&xml)), |text| {
+        calls.push(text.to_owned());
+        add_fatha(text)
+    })
+    .unwrap();
+    assert_eq!(calls, ["كتب"]);
+    assert_eq!(
+        unpack(&output)["word/document.xml"],
+        xml.replace("كتب", "كَتَبَ").as_bytes()
+    );
+}

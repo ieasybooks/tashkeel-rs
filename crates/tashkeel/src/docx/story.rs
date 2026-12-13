@@ -228,6 +228,9 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn separate_story(&mut self, node: NodeId) -> Result<()> {
+        if self.fields.contains(&false) {
+            return Ok(());
+        }
         let paragraph = self.paragraph.take();
         let fields = std::mem::take(&mut self.fields);
         self.children(node)?;
