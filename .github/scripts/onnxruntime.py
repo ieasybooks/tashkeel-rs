@@ -26,12 +26,14 @@ ARTIFACTS = {
 
 def host_target():
     system = platform.system()
-    arm = platform.machine().lower() in ("arm64", "aarch64")
-    if system == "Linux":
+    machine = platform.machine().lower()
+    arm = machine in ("arm64", "aarch64")
+    x64 = machine in ("x86_64", "amd64")
+    if system == "Linux" and (arm or x64):
         return "aarch64-unknown-linux-gnu" if arm else "x86_64-unknown-linux-gnu"
     if system == "Darwin" and arm:
         return "aarch64-apple-darwin"
-    if system == "Windows" and not arm:
+    if system == "Windows" and x64:
         return "x86_64-pc-windows-msvc"
     raise SystemExit("No pinned native runtime for this host; supply --target or provision ONNX Runtime 1.31 yourself")
 
