@@ -72,7 +72,7 @@ export CARGO_BUILD_JOBS=1
 export ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so
 export TASHKEEL_TEST_SHAKKELHA_DIR=/absolute/path/to/shakkelha
 export TASHKEEL_TEST_CATT_DIR=/absolute/path/to/catt
-mise x rust@1.99.1 -- cargo test -p tashkeel --lib --locked \
+mise x rust@1.100.1 -- cargo test -p tashkeel --lib --locked \
   inference::tests::real_ -- --ignored --test-threads=1
 ```
 

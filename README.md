@@ -14,7 +14,7 @@ Or install with Cargo (Rust 1.99 or newer):
 cargo install tashkeel-cli --locked
 ```
 
-Cargo installations need CPU [ONNX Runtime 1.31.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.31.0): pass `--ort-library PATH`, set `ORT_DYLIB_PATH`, or put the library beside `tashkeel`. From a checkout, `python3 .github/scripts/onnxruntime.py` downloads and verifies it and prints its path. Python is only used by this helper; inference runs entirely in Rust and native ONNX Runtime. See [runtime setup](docs/runtime.md) for other platforms and manual installation.
+Cargo installations need CPU [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0): pass `--ort-library PATH`, set `ORT_DYLIB_PATH`, or put the library beside `tashkeel`. From a checkout, `python3 .github/scripts/onnxruntime.py` downloads and verifies it and prints its path. Python is only used by this helper; inference runs entirely in Rust and native ONNX Runtime. See [runtime setup](docs/runtime.md) for other platforms and manual installation.
 
 ## Usage
 

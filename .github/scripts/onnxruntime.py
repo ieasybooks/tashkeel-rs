@@ -15,12 +15,12 @@ import tarfile
 import urllib.request
 import zipfile
 
-VERSION = "1.31.0"
+VERSION = "1.32.0"
 ARTIFACTS = {
-    "x86_64-unknown-linux-gnu": ("linux-x64", "tgz", 11408003, "cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57"),
-    "aarch64-unknown-linux-gnu": ("linux-aarch64", "tgz", 10331104, "c5b8b3cca31f3d643a3b313b8f42e2d0f16a4fcefd02cda343d97bd5306afaab"),
-    "aarch64-apple-darwin": ("osx-arm64", "tgz", 36549009, "1031b36dd3bdaa8d976a6130d9cf2a05e9be320b93ae804f8427b91dc3432afc"),
-    "x86_64-pc-windows-msvc": ("win-x64", "zip", 82887349, "3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195"),
+    "x86_64-unknown-linux-gnu": ("linux-x64", "tgz", 13425244, "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"),
+    "aarch64-unknown-linux-gnu": ("linux-aarch64", "tgz", 11167120, "81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939"),
+    "aarch64-apple-darwin": ("osx-arm64", "tgz", 38721388, "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043"),
+    "x86_64-pc-windows-msvc": ("win-x64", "zip", 96945131, "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"),
 }
 
 
@@ -35,7 +35,7 @@ def host_target():
         return "aarch64-apple-darwin"
     if system == "Windows" and x64:
         return "x86_64-pc-windows-msvc"
-    raise SystemExit("No pinned native runtime for this host; supply --target or provision ONNX Runtime 1.31 yourself")
+    raise SystemExit("No pinned native runtime for this host; supply --target or provision ONNX Runtime 1.32 yourself")
 
 
 def main():
@@ -50,7 +50,7 @@ def main():
     url = f"https://github.com/microsoft/onnxruntime/releases/download/v{VERSION}/{root}.{extension}"
     output = (args.output or Path("target") / "onnxruntime" / target).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    archive_path = output / f"runtime.{extension}"
+    archive_path = output / f"{root}.{extension}"
     if archive_path.is_file():
         data = archive_path.read_bytes()
     else:

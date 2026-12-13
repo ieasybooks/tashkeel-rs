@@ -1,12 +1,12 @@
-/* Test-only ORT 1.31 plugin. No kernels or external provider dependencies.
+/* Test-only ORT 1.32 plugin. No kernels or external provider dependencies.
  * Advertising a CPU device is enough for PreferCPU to select this provider.
  * CreateEp logs a marker and fails, so accidental selection cannot pass as
  * successful built-in CPU inference. Compile against the pinned public SDK.
  */
 #include "onnxruntime_c_api.h" /* Includes the EP API after declaring C types. */
 
-#if ORT_API_VERSION != 31
-#error This fixture requires the pinned ONNX Runtime API 31 headers.
+#if ORT_API_VERSION != 32
+#error This fixture requires the pinned ONNX Runtime API 32 headers.
 #endif
 
 static const OrtApi *api;
