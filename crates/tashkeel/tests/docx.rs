@@ -955,3 +955,31 @@ fn validates_namespace_bindings_and_xml_names_before_editing() {
     )));
     assert_eq!(transform(&input, add_fatha).unwrap(), input);
 }
+
+#[test]
+fn validates_xml_declarations_and_processing_instruction_targets() {
+    let xml = package_xml("<w:p><w:r><w:t>كتب</w:t></w:r></w:p>");
+    for prefix in [
+        "<?xml version='1.0' standalone='maybe'?>",
+        "<?xml version='1.0' standalone='yes' encoding='UTF-8'?>",
+        "<?xml version='1.0' encoding='UTF-8' encoding='UTF-8'?>",
+        "<?xml version='1.0' unexpected='1'?>",
+        "<?XML version='1.0'?>",
+        "<??>",
+        "<?1target?>",
+    ] {
+        let input = pack(&parts(&format!("{prefix}{xml}")));
+        assert!(
+            matches!(transform(&input, add_fatha), Err(Error::Document(_))),
+            "{prefix}"
+        );
+    }
+    let valid = format!(
+        "<?xml version='1.0' encoding='utf-8' standalone='no'?><?xml-stylesheet href='local'?>{xml}"
+    );
+    let input = pack(&parts(&valid));
+    assert_eq!(
+        unpack(&transform(&input, add_fatha).unwrap())["word/document.xml"],
+        valid.replace("كتب", "كَتَبَ").as_bytes()
+    );
+}

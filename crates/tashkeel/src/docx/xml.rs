@@ -261,7 +261,14 @@ impl ParsedXml {
                     }
                     return Ok(xml);
                 }
-                Event::Comment(_) | Event::PI(_) => {}
+                Event::PI(pi) => {
+                    let target = std::str::from_utf8(pi.target())
+                        .map_err(|_| document("invalid XML processing instruction"))?;
+                    if target.eq_ignore_ascii_case("xml") || !valid_ncname(target) {
+                        return Err(document("invalid XML processing instruction target"));
+                    }
+                }
+                Event::Comment(_) => {}
             }
         }
         Err(document("XML exceeds the event count limit"))
@@ -309,19 +316,37 @@ fn element_content(element: &quick_xml::events::BytesStart<'_>, limit: usize) ->
 }
 
 fn validate_declaration(decl: &quick_xml::events::BytesDecl<'_>) -> Result<()> {
-    if decl
-        .version()
-        .map_err(|err| document(err.to_string()))?
-        .as_ref()
-        != b"1.0"
-    {
+    use quick_xml::events::attributes::Attributes;
+
+    // The declaration has a fixed order. Looking up individual attributes
+    // would miss duplicates, unknown fields and malformed trailing values.
+    let raw = std::str::from_utf8(decl).map_err(|_| document("invalid XML declaration"))?;
+    let mut attrs = Attributes::new(raw, "xml".len());
+    let mut next = || {
+        attrs
+            .next()
+            .transpose()
+            .map_err(|err| document(err.to_string()))
+    };
+    let version = next()?.ok_or_else(|| document("missing XML version"))?;
+    if version.key.0 != b"version" || version.value.as_ref() != b"1.0" {
         return Err(document("only XML version 1.0 is supported"));
     }
-    if let Some(encoding) = decl.encoding() {
-        let encoding = encoding.map_err(|err| document(err.to_string()))?;
-        if !encoding.eq_ignore_ascii_case(b"utf-8") {
+    let mut field = next()?;
+    if let Some(encoding) = &field
+        && encoding.key.0 == b"encoding"
+    {
+        if !encoding.value.eq_ignore_ascii_case(b"utf-8") {
             return Err(document("only UTF-8 DOCX XML parts are supported"));
         }
+        field = next()?;
+    }
+    if let Some(standalone) = field
+        && (standalone.key.0 != b"standalone"
+            || !matches!(standalone.value.as_ref(), b"yes" | b"no")
+            || next()?.is_some())
+    {
+        return Err(document("invalid XML declaration"));
     }
     Ok(())
 }
