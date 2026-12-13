@@ -11,7 +11,7 @@ mod xml;
 
 use std::collections::BTreeMap;
 
-use crate::{Error, Result};
+use crate::{Error, Result, text::is_tashkeel as is_mark};
 
 /// Resource bounds for a DOCX transformation.
 ///
@@ -123,9 +123,6 @@ pub fn transform_with_limits(
             return Err(document(format!("invalid root element in {}", part.name)));
         }
         if let Some(updated) = story::transform(&xml, &original, limits, &mut transform)? {
-            if updated.len() > limits.max_part_bytes {
-                return Err(document("edited part exceeds the part size limit"));
-            }
             inflated_size = inflated_size
                 .checked_sub(original.len())
                 .and_then(|size| size.checked_add(updated.len()))
@@ -139,8 +136,4 @@ pub fn transform_with_limits(
 
 fn document(message: impl Into<String>) -> Error {
     Error::Document(message.into())
-}
-
-fn is_mark(ch: char) -> bool {
-    matches!(ch, '\u{064b}'..='\u{0652}')
 }

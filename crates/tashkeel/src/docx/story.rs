@@ -1,21 +1,19 @@
 //! Traverse the current revision view without flattening the retained XML tree.
 
-use std::collections::HashMap;
-
 use super::xml::{
     self, MC, NodeId, ParsedXml, WORD, expanded_name, is_element, is_word, word_attr,
 };
 use super::{Limits, document, is_mark};
 use crate::Result;
 
-struct Segment {
-    node: Option<NodeId>,
-    text: String,
+struct Segment<'a> {
+    span: Option<&'a xml::TextSpan>,
+    text: &'a str,
 }
 
 #[derive(Default)]
-struct Paragraph {
-    segments: Vec<Segment>,
+struct Paragraph<'a> {
+    segments: Vec<Segment<'a>>,
     bytes: usize,
 }
 
@@ -23,11 +21,10 @@ struct Walker<'a, F> {
     xml: &'a ParsedXml,
     limits: Limits,
     callback: &'a mut F,
-    paragraph: Option<Paragraph>,
+    paragraph: Option<Paragraph<'a>>,
     /// True for the displayed result, false for the field instruction phase.
     fields: Vec<bool>,
-    replacements: HashMap<NodeId, String>,
-    remaining_bytes: usize,
+    edits: xml::Edits<'a>,
 }
 
 pub(super) fn transform(
@@ -42,15 +39,14 @@ pub(super) fn transform(
         callback,
         paragraph: None,
         fields: Vec::new(),
-        replacements: HashMap::new(),
-        remaining_bytes: limits.max_xml_bytes.min(limits.max_part_bytes),
+        edits: xml::Edits::new(original, limits),
     };
     walker.walk(ParsedXml::ROOT)?;
     walker.finish_fields()?;
-    xml.patched(original, walker.replacements, limits.max_xml_bytes)
+    walker.edits.finish()
 }
 
-impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
+impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
     fn walk(&mut self, node: NodeId) -> Result<()> {
         let Some((namespace, local)) = expanded_name(self.xml, node) else {
             return Ok(());
@@ -66,7 +62,7 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                     | "http://purl.oclc.org/ooxml/officeDocument/math"
             ) && matches!(local, "oMath" | "oMathPara")
             {
-                return self.segment(None, "\u{fffc}".into());
+                return self.segment(None, "\u{fffc}");
             }
             return self.children(node);
         }
@@ -79,15 +75,15 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
             "p" => self.paragraph(node),
             "t" => self.text(node),
             "fldChar" => self.field(node),
-            "tab" | "ptab" => self.segment(None, "\t".into()),
-            "br" | "cr" => self.segment(None, "\n".into()),
-            "noBreakHyphen" => self.segment(None, "\u{2011}".into()),
-            "softHyphen" => self.segment(None, "\u{00ad}".into()),
+            "tab" | "ptab" => self.segment(None, "\t"),
+            "br" | "cr" => self.segment(None, "\n"),
+            "noBreakHyphen" => self.segment(None, "\u{2011}"),
+            "softHyphen" => self.segment(None, "\u{00ad}"),
             "sym" | "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" => {
-                self.segment(None, "\u{fffc}".into())
+                self.segment(None, "\u{fffc}")
             }
             "drawing" | "pict" | "object" => {
-                self.segment(None, "\u{fffc}".into())?;
+                self.segment(None, "\u{fffc}")?;
                 self.text_boxes(node)
             }
             "txbxContent" | "footnote" | "endnote" => self.separate_story(node),
@@ -152,28 +148,36 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
             .paragraph
             .take()
             .ok_or_else(|| document("missing paragraph context"))?;
-        self.replace(paragraph)
+        paragraph.transform(
+            self.callback,
+            self.limits.max_paragraph_bytes,
+            &mut self.edits,
+        )
+    }
+
+    fn in_instruction(&self) -> bool {
+        self.fields.contains(&false)
     }
 
     fn text(&mut self, node: NodeId) -> Result<()> {
-        if self.fields.contains(&false) {
+        if self.in_instruction() {
             return Ok(());
         }
         if self.paragraph.is_none() {
             return Err(document("Word text outside a paragraph is unsupported"));
         }
         for &child in self.xml.children(node) {
-            let text = self
+            let (text, span) = self
                 .xml
-                .text(child)
+                .payload(child)
                 .ok_or_else(|| document("nested elements inside Word text are unsupported"))?;
-            self.segment(Some(child), text.to_owned())?;
+            self.segment(Some(span), text)?;
         }
         Ok(())
     }
 
-    fn segment(&mut self, node: Option<NodeId>, text: String) -> Result<()> {
-        if self.fields.contains(&false) {
+    fn segment(&mut self, span: Option<&'a xml::TextSpan>, text: &'a str) -> Result<()> {
+        if self.in_instruction() {
             return Ok(());
         }
         if let Some(paragraph) = &mut self.paragraph {
@@ -182,7 +186,7 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                 .checked_add(text.len())
                 .filter(|&bytes| bytes <= self.limits.max_paragraph_bytes)
                 .ok_or_else(|| document("paragraph exceeds the text size limit"))?;
-            paragraph.segments.push(Segment { node, text });
+            paragraph.segments.push(Segment { span, text });
         }
         Ok(())
     }
@@ -222,7 +226,7 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn separate_story(&mut self, node: NodeId) -> Result<()> {
-        if self.fields.contains(&false) {
+        if self.in_instruction() {
             return Ok(());
         }
         let paragraph = self.paragraph.take();
@@ -291,8 +295,8 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
             } else if self.xml.name(child).is_some()
                 || self
                     .xml
-                    .text(child)
-                    .is_some_and(|text| !text.trim_ascii().is_empty())
+                    .payload(child)
+                    .is_some_and(|(text, _)| !text.trim_ascii().is_empty())
             {
                 return Err(document("unexpected AlternateContent child"));
             }
@@ -304,22 +308,25 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
             .or(fallback)
             .ok_or_else(|| document("AlternateContent has no supported Choice or Fallback"))
     }
+}
 
-    fn replace(&mut self, paragraph: Paragraph) -> Result<()> {
-        if !paragraph
+impl Paragraph<'_> {
+    fn transform(
+        self,
+        callback: &mut impl FnMut(&str) -> Result<String>,
+        limit: usize,
+        edits: &mut xml::Edits<'_>,
+    ) -> Result<()> {
+        if !self
             .segments
             .iter()
-            .any(|segment| segment.node.is_some() && !segment.text.is_empty())
+            .any(|segment| segment.span.is_some() && !segment.text.is_empty())
         {
             return Ok(());
         }
-        let original: String = paragraph
-            .segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect();
-        let transformed = (self.callback)(&original)?;
-        if transformed.len() > self.limits.max_paragraph_bytes {
+        let original: String = self.segments.iter().map(|segment| segment.text).collect();
+        let transformed = callback(&original)?;
+        if transformed.len() > limit {
             return Err(document(
                 "transformed paragraph exceeds the text size limit",
             ));
@@ -327,7 +334,7 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
         if transformed == original {
             return Ok(());
         }
-        let mut bases = paragraph
+        let mut bases = self
             .segments
             .iter()
             .enumerate()
@@ -338,14 +345,14 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                     .filter(|&ch| !is_mark(ch))
                     .map(move |ch| (index, ch))
             });
-        let mut outputs = vec![String::new(); paragraph.segments.len()];
+        let mut outputs = vec![String::new(); self.segments.len()];
         let mut owner: Option<usize> = None;
         for ch in transformed.chars() {
             if is_mark(ch) {
                 let index = owner.ok_or_else(|| {
                     document("transformed text has a mark without a preceding base character")
                 })?;
-                if paragraph.segments[index].node.is_none() {
+                if self.segments[index].span.is_none() {
                     return Err(document(
                         "transformed text attaches a mark to a structural character",
                     ));
@@ -368,17 +375,11 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                 "transformation removed base characters, punctuation, or whitespace",
             ));
         }
-        for (segment, output) in paragraph.segments.into_iter().zip(outputs) {
-            if let Some(node) = segment.node
+        for (segment, output) in self.segments.into_iter().zip(outputs) {
+            if let Some(span) = segment.span
                 && segment.text != output
             {
-                // Even if all later text shrinks, these bytes must fit. The final
-                // patch checks the exact size including markup and entity spelling.
-                self.remaining_bytes = self
-                    .remaining_bytes
-                    .checked_sub(output.len())
-                    .ok_or_else(|| document("edited text exceeds the XML part size limit"))?;
-                self.replacements.insert(node, output);
+                edits.replace(span, &output)?;
             }
         }
         Ok(())
