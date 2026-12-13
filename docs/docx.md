@@ -41,6 +41,7 @@ For `mc:AlternateContent`, only the first supported `Choice`, or otherwise its `
 
 These inputs or structures return `Error::Document` rather than silently replacing or dropping content:
 
+- A diacritic change that would expose or hide leading or trailing whitespace in a Word text element without effective `xml:space="preserve"`. The transform checks the complete text element, including CDATA and entity references, and respects inherited `xml:space` settings. Moving a mark can otherwise join two displayed words while leaving the space in the XML.
 - Legacy binary `.doc`, encrypted Office files, macro-enabled documents, templates, and digitally signed DOCX packages.
 - `w:altChunk` imports, ruby annotations, and data-bound, date, dropdown, or combo-box content controls. Their displayed text has another representation that this transform cannot safely synchronize. Plain rich-text and plain-text content controls are traversed.
 - Tracked deletion or move-from of a paragraph mark, which would merge paragraph context; accept or reject that revision before transforming.
