@@ -92,16 +92,16 @@ fn validate(args: &crate::cli::Args) -> Result<(), ValidationError> {
 }
 
 fn print_exit(exit: &Exit) -> ExitCode {
-    let result = if exit.stderr {
-        io::stderr().lock().write_all(exit.text.as_bytes())
-    } else {
-        io::stdout().lock().write_all(exit.text.as_bytes())
-    };
-    match result {
-        Ok(()) => ExitCode::from(u8::try_from(exit.code).unwrap_or(1)),
+    let code = ExitCode::from(u8::try_from(exit.code).unwrap_or(1));
+    if exit.stderr {
+        let _ = io::stderr().lock().write_all(exit.text.as_bytes());
+        return code;
+    }
+    match io::stdout().lock().write_all(exit.text.as_bytes()) {
+        Ok(()) => code,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: writing CLI output: {error}");
+            let _ = writeln!(io::stderr().lock(), "error: writing CLI output: {error}");
             ExitCode::FAILURE
         }
     }
@@ -117,10 +117,15 @@ pub(crate) fn completions(args: &Completions) -> anyhow::Result<()> {
             .write_all(Cli::completion_script(shell).as_bytes())?;
         return Ok(());
     }
+    let mut stdout = io::stdout().lock();
     let env = Env::from_process();
     let plan = if args.dry_run {
         let plan = Cli::completion_install_plan(shell, &env)?;
-        println!("Would install completions to {}", plan.path.display());
+        writeln!(
+            stdout,
+            "Would install completions to {}",
+            plan.path.display()
+        )?;
         plan
     } else {
         let installed = Cli::install_completion(shell, &env, OnForeign::Refuse)?;
@@ -129,14 +134,14 @@ pub(crate) fn completions(args: &Completions) -> anyhow::Result<()> {
             Wrote::Unchanged => "Already installed",
             _ => "Installed",
         };
-        println!("{action}: {}", installed.plan.path.display());
+        writeln!(stdout, "{action}: {}", installed.plan.path.display())?;
         installed.plan
     };
     if let Loading::Manual { line, file, .. } = &plan.loading {
-        println!("Add this to {file}:\n{line}");
+        writeln!(stdout, "Add this to {file}:\n{line}")?;
     }
     if let Some(note) = plan.note {
-        println!("Note: {note}");
+        writeln!(stdout, "Note: {note}")?;
     }
     Ok(())
 }

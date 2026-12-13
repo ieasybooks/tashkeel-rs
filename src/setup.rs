@@ -42,7 +42,8 @@ pub(crate) fn model_directory(args: &Args, cancellation: &Cancellation) -> anyho
         });
     }
     if !args.quiet {
-        eprintln!(
+        let _ = writeln!(
+            io::stderr().lock(),
             "Preparing verified {} model files in {}",
             args.model,
             cache.display()
@@ -74,7 +75,8 @@ pub(crate) fn check_runtime_path(path: Option<&Path>) -> anyhow::Result<()> {
 pub(crate) fn download(args: &Download, cancellation: &Cancellation) -> anyhow::Result<()> {
     let cache = cache_directory(args.cache_dir.as_deref())?;
     if !args.quiet {
-        eprintln!(
+        let _ = writeln!(
+            io::stderr().lock(),
             "Preparing verified {} model files in {}",
             args.model,
             cache.display()

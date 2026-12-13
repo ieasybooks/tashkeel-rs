@@ -614,3 +614,34 @@ fn literal_at_paths_are_not_expanded() {
         .unwrap();
     failure(&result, 1, "offline:");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_standard_streams_preserve_cli_exit_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let output = command(dir.path())
+        .args(["completions", "zsh", "--install", "--dry-run"])
+        .stdout(full())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("panicked"));
+
+    for (args, code) in [
+        (&["--model", "invalid", "--text", "abc"][..], 2),
+        (&["--model", "catt", "--text", "abc", "--offline"][..], 1),
+    ] {
+        let output = command(dir.path())
+            .args(args)
+            .stderr(full())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+    }
+}
