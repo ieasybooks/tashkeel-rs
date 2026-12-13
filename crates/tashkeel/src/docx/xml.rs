@@ -183,6 +183,9 @@ fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
                     .checked_sub(1)
                     .ok_or_else(|| document("XML has an unmatched closing tag"))?;
             }
+            Event::Text(ref text) if text.windows(3).any(|bytes| bytes == b"]]>") => {
+                return Err(document("forbidden XML sequence ]]> in ordinary text"));
+            }
             Event::Text(_) | Event::GeneralRef(_) => {
                 if depth == 0 {
                     if bytes[start..end]
@@ -207,7 +210,7 @@ fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
                 });
             }
             Event::Decl(decl) => {
-                if declaration || roots != 0 || (start != 0 && start != 3) {
+                if declaration || roots != 0 || start != 0 {
                     return Err(document("XML declaration is misplaced"));
                 }
                 declaration = true;

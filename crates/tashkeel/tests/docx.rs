@@ -898,3 +898,22 @@ fn alternate_content_requires_choices_and_element_only_content() {
         );
     }
 }
+
+#[test]
+fn rejects_literal_cdata_terminators_and_misplaced_xml_declarations() {
+    let valid = package_xml("<w:p><w:r><w:t>]]&gt;</w:t></w:r></w:p>");
+    for xml in [
+        format!("   <?xml version='1.0'?>{valid}"),
+        valid.replace("&gt;", ">"),
+    ] {
+        assert!(
+            matches!(
+                transform(&pack(&parts(&xml)), add_fatha),
+                Err(Error::Document(_))
+            ),
+            "{xml}"
+        );
+    }
+    let input = pack(&parts(&valid));
+    assert_eq!(transform(&input, add_fatha).unwrap(), input);
+}
