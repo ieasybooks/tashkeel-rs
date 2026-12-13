@@ -59,7 +59,7 @@ Supply INPUT or --text. A single dash reads UTF-8 text from stdin. Text goes to 
 - **`--model-dir <DIR>`** — Use verified model files from this directory without downloading anything.
 - **`--cache-dir <DIR>`** — Model cache root [default: tashkeel in the operating system's user cache directory].
 - **`--offline`** — Require verified cached or local model files; never download.
-- **`--ort-library <PATH>`** — CPU ONNX Runtime shared library (.so, .dylib or .dll). Otherwise use ORT_DYLIB_PATH, the bundled library beside tashkeel, then the system search path.
+- **`--ort-library <PATH>`** — CPU ONNX Runtime shared library (.so, .dylib or .dll). Otherwise use ORT_DYLIB_PATH or the library beside tashkeel. Windows and macOS require one of these paths. Other platforms can also use the system search path.
 - **`--threads <N>`** — Native inference threads; must be greater than zero.
 
   **Default:** `1`

@@ -71,7 +71,8 @@ fn help_version_spec_and_model_list_need_no_model_or_native_runtime() {
         success(&output);
         assert!(!output.stdout.is_empty(), "{args:?}");
     }
-    let help = stdout(&command(directory.path()).arg("--help").output().unwrap());
+    let help =
+        stdout(&command(directory.path()).arg("--help").output().unwrap()).replace('\n', " ");
     for text in [
         "diacritize",
         "completions",
@@ -80,6 +81,7 @@ fn help_version_spec_and_model_list_need_no_model_or_native_runtime() {
         "--model",
         "@FILE",
         "--force",
+        "Windows and macOS",
     ] {
         assert!(help.contains(text), "missing {text}: {help}");
     }

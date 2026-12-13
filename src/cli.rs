@@ -113,7 +113,7 @@ pub(crate) struct Args {
     pub(crate) offline: bool,
 
     /// CPU ONNX Runtime shared library (.so, .dylib or .dll).
-    /// Otherwise use ORT_DYLIB_PATH, the bundled library beside tashkeel, then the system search path.
+    /// Otherwise use ORT_DYLIB_PATH or the library beside tashkeel. Windows and macOS require one of these paths. Other platforms can also use the system search path.
     #[usage(long, value_name = "PATH", value_hint = usage_rs::ValueHint::FilePath)]
     pub(crate) ort_library: Option<PathBuf>,
 
