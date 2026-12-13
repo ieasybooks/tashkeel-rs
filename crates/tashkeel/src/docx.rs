@@ -6,10 +6,9 @@
 //! See `docs/docx.md` for current-view traversal and unsupported structures.
 
 mod package;
+mod paragraph;
 mod story;
 mod xml;
-
-use std::collections::BTreeMap;
 
 use crate::{Error, Result, text::is_tashkeel as is_mark};
 
@@ -112,26 +111,8 @@ pub fn transform_with_limits(
     mut transform: impl FnMut(&str) -> Result<String>,
 ) -> Result<Vec<u8>> {
     limits.validate()?;
-    let mut package = package::Package::read(input, limits)?;
-    let stories = package.stories()?;
-    let mut changed = BTreeMap::new();
-    let mut inflated_size = package.inflated_size();
-    for part in stories {
-        let original = package.read_part(&part.name)?;
-        let xml = xml::ParsedXml::parse(&original, limits)?;
-        if !xml::is_word(&xml, xml::ParsedXml::ROOT, part.root) {
-            return Err(document(format!("invalid root element in {}", part.name)));
-        }
-        if let Some(updated) = story::transform(&xml, &original, limits, &mut transform)? {
-            inflated_size = inflated_size
-                .checked_sub(original.len())
-                .and_then(|size| size.checked_add(updated.len()))
-                .filter(|&size| size <= limits.max_total_uncompressed_bytes)
-                .ok_or_else(|| document("edited package exceeds the inflated size limit"))?;
-            changed.insert(part.name, updated);
-        }
-    }
-    package.write(input, &changed)
+    package::Package::read(input, limits)?
+        .edit_stories(|xml, bytes| story::transform(xml, bytes, limits, &mut transform))
 }
 
 fn document(message: impl Into<String>) -> Error {

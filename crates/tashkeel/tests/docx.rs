@@ -1021,3 +1021,21 @@ fn respects_inherited_space_and_checks_whitespace_across_each_whole_text_element
         .replace("ب<!--keep-->َ ك", "بَ<!--keep--> كَ");
     assert_eq!(unpack(&output)["word/document.xml"], expected.as_bytes());
 }
+
+#[test]
+fn preserves_space_boundaries_across_tabs_and_breaks() {
+    let xml = package_xml(
+        "<w:p><w:r><w:t>ب</w:t><w:tab/><w:t>ت<!--keep-->َ ك</w:t><w:br/><w:t>ن</w:t></w:r></w:p>",
+    );
+    let input = pack(&parts(&xml));
+    let output = transform(&input, |text| {
+        assert_eq!(text, "ب\tتَ ك\nن");
+        add_fatha(text)
+    })
+    .unwrap();
+    let expected = xml
+        .replace("ب</w:t>", "بَ</w:t>")
+        .replace("ت<!--keep-->َ ك", "تَ<!--keep--> كَ")
+        .replace("ن</w:t>", "نَ</w:t>");
+    assert_eq!(unpack(&output)["word/document.xml"], expected.as_bytes());
+}

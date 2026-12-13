@@ -3,20 +3,8 @@
 use super::xml::{
     self, MC, NodeId, ParsedXml, WORD, expanded_name, is_element, is_word, word_attr,
 };
-use super::{Limits, document, is_mark};
+use super::{Limits, document, paragraph::Paragraph};
 use crate::Result;
-
-struct Segment<'a> {
-    span: Option<&'a xml::TextSpan>,
-    text: &'a str,
-}
-
-#[derive(Default)]
-struct Paragraph<'a> {
-    segments: Vec<Segment<'a>>,
-    text_elements: Vec<(NodeId, std::ops::Range<usize>)>,
-    bytes: usize,
-}
 
 struct Walker<'a, F> {
     xml: &'a ParsedXml,
@@ -47,7 +35,7 @@ pub(super) fn transform(
     walker.edits.finish()
 }
 
-impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
+impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     fn walk(&mut self, node: NodeId) -> Result<()> {
         let Some((namespace, local)) = expanded_name(self.xml, node) else {
             return Ok(());
@@ -63,7 +51,7 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
                     | "http://purl.oclc.org/ooxml/officeDocument/math"
             ) && matches!(local, "oMath" | "oMathPara")
             {
-                return self.segment(None, "\u{fffc}");
+                return self.structural("\u{fffc}");
             }
             return self.children(node);
         }
@@ -76,15 +64,15 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
             "p" => self.paragraph(node),
             "t" => self.text(node),
             "fldChar" => self.field(node),
-            "tab" | "ptab" => self.segment(None, "\t"),
-            "br" | "cr" => self.segment(None, "\n"),
-            "noBreakHyphen" => self.segment(None, "\u{2011}"),
-            "softHyphen" => self.segment(None, "\u{00ad}"),
+            "tab" | "ptab" => self.structural("\t"),
+            "br" | "cr" => self.structural("\n"),
+            "noBreakHyphen" => self.structural("\u{2011}"),
+            "softHyphen" => self.structural("\u{00ad}"),
             "sym" | "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" => {
-                self.segment(None, "\u{fffc}")
+                self.structural("\u{fffc}")
             }
             "drawing" | "pict" | "object" => {
-                self.segment(None, "\u{fffc}")?;
+                self.structural("\u{fffc}")?;
                 self.text_boxes(node)
             }
             "txbxContent" | "footnote" | "endnote" => self.separate_story(node),
@@ -143,18 +131,13 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
                 "nested paragraphs outside a text box are unsupported",
             ));
         }
-        self.paragraph = Some(Paragraph::default());
+        self.paragraph = Some(Paragraph::new(self.xml, self.limits.max_paragraph_bytes));
         self.children(node)?;
         let paragraph = self
             .paragraph
             .take()
             .ok_or_else(|| document("missing paragraph context"))?;
-        paragraph.transform(
-            self.xml,
-            self.callback,
-            self.limits.max_paragraph_bytes,
-            &mut self.edits,
-        )
+        paragraph.transform(self.callback, &mut self.edits)
     }
 
     fn in_instruction(&self) -> bool {
@@ -165,36 +148,17 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
         if self.in_instruction() {
             return Ok(());
         }
-        let paragraph = self
-            .paragraph
+        self.paragraph
             .as_mut()
-            .ok_or_else(|| document("Word text outside a paragraph is unsupported"))?;
-        let start = paragraph.segments.len();
-        let children = self.xml.children(node);
-        paragraph
-            .text_elements
-            .push((node, start..start + children.len()));
-        for &child in children {
-            let (text, span) = self
-                .xml
-                .payload(child)
-                .ok_or_else(|| document("nested elements inside Word text are unsupported"))?;
-            self.segment(Some(span), text)?;
-        }
-        Ok(())
+            .ok_or_else(|| document("Word text outside a paragraph is unsupported"))?
+            .text(node)
     }
 
-    fn segment(&mut self, span: Option<&'a xml::TextSpan>, text: &'a str) -> Result<()> {
-        if self.in_instruction() {
-            return Ok(());
-        }
-        if let Some(paragraph) = &mut self.paragraph {
-            paragraph.bytes = paragraph
-                .bytes
-                .checked_add(text.len())
-                .filter(|&bytes| bytes <= self.limits.max_paragraph_bytes)
-                .ok_or_else(|| document("paragraph exceeds the text size limit"))?;
-            paragraph.segments.push(Segment { span, text });
+    fn structural(&mut self, text: &'static str) -> Result<()> {
+        if !self.in_instruction()
+            && let Some(paragraph) = &mut self.paragraph
+        {
+            paragraph.structural(text)?;
         }
         Ok(())
     }
@@ -315,106 +279,6 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
         selected
             .or(fallback)
             .ok_or_else(|| document("AlternateContent has no supported Choice or Fallback"))
-    }
-}
-
-const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
-
-fn visible_bases(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.trim_matches(XML_SPACE)
-        .chars()
-        .filter(|&ch| !is_mark(ch))
-}
-
-impl Paragraph<'_> {
-    fn transform(
-        self,
-        xml: &ParsedXml,
-        callback: &mut impl FnMut(&str) -> Result<String>,
-        limit: usize,
-        edits: &mut xml::Edits<'_>,
-    ) -> Result<()> {
-        if !self
-            .segments
-            .iter()
-            .any(|segment| segment.span.is_some() && !segment.text.is_empty())
-        {
-            return Ok(());
-        }
-        let original: String = self.segments.iter().map(|segment| segment.text).collect();
-        let transformed = callback(&original)?;
-        if transformed.len() > limit {
-            return Err(document(
-                "transformed paragraph exceeds the text size limit",
-            ));
-        }
-        if transformed == original {
-            return Ok(());
-        }
-        let mut bases = self
-            .segments
-            .iter()
-            .enumerate()
-            .flat_map(|(index, segment)| {
-                segment
-                    .text
-                    .chars()
-                    .filter(|&ch| !is_mark(ch))
-                    .map(move |ch| (index, ch))
-            });
-        let mut outputs = vec![String::new(); self.segments.len()];
-        let mut owner: Option<usize> = None;
-        for ch in transformed.chars() {
-            if is_mark(ch) {
-                let index = owner.ok_or_else(|| {
-                    document("transformed text has a mark without a preceding base character")
-                })?;
-                if self.segments[index].span.is_none() {
-                    return Err(document(
-                        "transformed text attaches a mark to a structural character",
-                    ));
-                }
-                outputs[index].push(ch);
-            } else {
-                let (index, base) = bases.next().filter(|(_, base)| *base == ch).ok_or_else(
-                    || {
-                        document(
-                            "transformation changed base characters, punctuation, or whitespace",
-                        )
-                    },
-                )?;
-                outputs[index].push(base);
-                owner = Some(index);
-            }
-        }
-        if bases.next().is_some() {
-            return Err(document(
-                "transformation removed base characters, punctuation, or whitespace",
-            ));
-        }
-        // Word consumers can trim a whole w:t after its leading mark moves
-        // into another run. Comments and CDATA are not trimming boundaries.
-        for (node, range) in self.text_elements {
-            let segments = &self.segments[range.clone()];
-            if !segments.iter().any(|s| s.text.contains(XML_SPACE)) {
-                continue;
-            }
-            let before: String = segments.iter().map(|s| s.text).collect();
-            let after = outputs[range].concat();
-            if !visible_bases(&before).eq(visible_bases(&after)) && !xml.preserves_space(node) {
-                return Err(document(
-                    "diacritic replacement would change visible whitespace in Word text",
-                ));
-            }
-        }
-        for (segment, output) in self.segments.into_iter().zip(outputs) {
-            if let Some(span) = segment.span
-                && segment.text != output
-            {
-                edits.replace(span, &output)?;
-            }
-        }
-        Ok(())
     }
 }
 
