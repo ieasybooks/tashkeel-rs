@@ -843,3 +843,143 @@ fn bounds_inherited_namespace_values_before_expanded_name_hashing() {
         ));
     }
 }
+
+#[test]
+fn stops_when_retained_edits_alone_exceed_the_xml_budget() {
+    let xml = package_xml(&"<w:p><w:r><w:t>ب</w:t></w:r></w:p>".repeat(8));
+    let input = pack(&parts(&xml));
+    let limits = Limits {
+        max_xml_bytes: 1024,
+        ..Limits::default()
+    };
+    let mut calls = 0;
+    let result = transform_with_limits(&input, limits, |text| {
+        calls += 1;
+        Ok(format!("{text}{}", "َ".repeat(300)))
+    });
+    assert!(matches!(result, Err(Error::Document(_))));
+    assert!(calls <= 2, "stored {calls} expanded paragraphs");
+}
+
+#[test]
+fn text_boxes_in_a_field_instruction_stay_out_of_the_current_view() {
+    let xml = package_xml(
+        "<w:p><w:r><w:fldChar w:fldCharType='begin'/><w:pict><w:txbxContent><w:p><w:r><w:t>مخفي</w:t></w:r></w:p></w:txbxContent></w:pict><w:fldChar w:fldCharType='separate'/><w:t>كتب</w:t><w:fldChar w:fldCharType='end'/></w:r></w:p>",
+    );
+    let mut calls = Vec::new();
+    let output = transform(&pack(&parts(&xml)), |text| {
+        calls.push(text.to_owned());
+        add_fatha(text)
+    })
+    .unwrap();
+    assert_eq!(calls, ["كتب"]);
+    assert_eq!(
+        unpack(&output)["word/document.xml"],
+        xml.replace("كتب", "كَتَبَ").as_bytes()
+    );
+}
+
+#[test]
+fn alternate_content_requires_choices_and_element_only_content() {
+    for content in [
+        "<mc:Fallback><w:r><w:t>بديل</w:t></w:r></mc:Fallback>",
+        "unexpected<mc:Choice Requires='w'/>",
+        "<mc:Choice Requires='w'/><![CDATA[unexpected]]>",
+    ] {
+        let xml = package_xml(&format!(
+            "<w:p xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:AlternateContent>{content}</mc:AlternateContent></w:p>"
+        ));
+        assert!(
+            matches!(
+                transform(&pack(&parts(&xml)), add_fatha),
+                Err(Error::Document(_))
+            ),
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn rejects_literal_cdata_terminators_and_misplaced_xml_declarations() {
+    let valid = package_xml("<w:p><w:r><w:t>]]&gt;</w:t></w:r></w:p>");
+    for xml in [
+        format!("   <?xml version='1.0'?>{valid}"),
+        valid.replace("&gt;", ">"),
+    ] {
+        assert!(
+            matches!(
+                transform(&pack(&parts(&xml)), add_fatha),
+                Err(Error::Document(_))
+            ),
+            "{xml}"
+        );
+    }
+    let input = pack(&parts(&valid));
+    assert_eq!(transform(&input, add_fatha).unwrap(), input);
+}
+
+#[test]
+fn xml_bom_is_retained_and_does_not_shift_text_edits() {
+    for declaration in ["", "<?xml version='1.0'?>"] {
+        let body = package_xml("<w:p><w:r><w:t>كتب &amp; <![CDATA[باب]]></w:t></w:r></w:p>");
+        let xml = format!("\u{feff}{declaration}{body}");
+        let input = pack(&parts(&xml));
+        let output = transform(&input, add_fatha).unwrap();
+        let expected = xml.replace("كتب", "كَتَبَ").replace("باب", "بَابَ");
+        assert_eq!(unpack(&output)["word/document.xml"], expected.as_bytes());
+    }
+}
+
+#[test]
+fn validates_namespace_bindings_and_xml_names_before_editing() {
+    for body in [
+        "<w:p xmlns:xml='urn:invalid'/>",
+        "<w:p xmlns:xmlns='urn:invalid'/>",
+        "<w:p xmlns:q=''/>",
+        "<w:p xmlns:q='http://www.w3.org/2000/xmlns/'/>",
+        "<w:p xmlns='http://www.w3.org/XML/1998/namespace'/>",
+        "<w:3p/>",
+        "<w:p @a='x'/>",
+        "<w:p a='<'/>",
+    ] {
+        assert!(
+            matches!(
+                transform(&pack(&parts(&package_xml(body))), add_fatha),
+                Err(Error::Document(_))
+            ),
+            "{body}"
+        );
+    }
+    let input = pack(&parts(&package_xml(
+        "<w:p xmlns:xml='http://www.w3.org/XML/1998/namespace' xmlns:لغة='urn:test'><لغة:سطر_1 xml:space='preserve' لغة:حرف='&lt;'/><other xmlns=''/></w:p>",
+    )));
+    assert_eq!(transform(&input, add_fatha).unwrap(), input);
+}
+
+#[test]
+fn validates_xml_declarations_and_processing_instruction_targets() {
+    let xml = package_xml("<w:p><w:r><w:t>كتب</w:t></w:r></w:p>");
+    for prefix in [
+        "<?xml version='1.0' standalone='maybe'?>",
+        "<?xml version='1.0' standalone='yes' encoding='UTF-8'?>",
+        "<?xml version='1.0' encoding='UTF-8' encoding='UTF-8'?>",
+        "<?xml version='1.0' unexpected='1'?>",
+        "<?XML version='1.0'?>",
+        "<??>",
+        "<?1target?>",
+    ] {
+        let input = pack(&parts(&format!("{prefix}{xml}")));
+        assert!(
+            matches!(transform(&input, add_fatha), Err(Error::Document(_))),
+            "{prefix}"
+        );
+    }
+    let valid = format!(
+        "<?xml version='1.0' encoding='utf-8' standalone='no'?><?xml-stylesheet href='local'?>{xml}"
+    );
+    let input = pack(&parts(&valid));
+    assert_eq!(
+        unpack(&transform(&input, add_fatha).unwrap())["word/document.xml"],
+        valid.replace("كتب", "كَتَبَ").as_bytes()
+    );
+}

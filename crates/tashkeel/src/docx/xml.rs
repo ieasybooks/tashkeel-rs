@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use docxml::xml::{NodeId, NodeKind, XmlTree};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -16,14 +15,34 @@ pub(super) const WORD: [&str; 2] = [
 ];
 pub(super) const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 const MAX_NAMESPACE_DECLARATION_BYTES: usize = 1024;
 
+pub(super) type NodeId = usize;
+
+#[derive(Default)]
 pub(super) struct ParsedXml {
-    pub(super) tree: XmlTree,
-    spans: HashMap<NodeId, TextSpan>,
-    /// Only namespace declarations are indexed. Lookup never rescans ordinary
-    /// attributes and still respects declarations on the nearest ancestor.
+    nodes: Vec<Node>,
     namespaces: HashMap<NodeId, HashMap<String, String>>,
+}
+
+// Keep only nodes used by traversal. Untouched bytes, including comments and
+// processing instructions, stay in the original buffer between text spans.
+struct Node {
+    parent: Option<NodeId>,
+    children: Vec<NodeId>,
+    content: Content,
+}
+
+enum Content {
+    Element {
+        name: String,
+        attrs: Vec<(String, String)>,
+    },
+    Text {
+        value: String,
+        span: TextSpan,
+    },
 }
 
 struct TextSpan {
@@ -32,40 +51,70 @@ struct TextSpan {
 }
 
 impl ParsedXml {
-    pub(super) fn parse(bytes: &[u8], limits: Limits) -> Result<Self> {
-        let ranges = preflight(bytes, limits)?;
-        let tree = XmlTree::parse(bytes).map_err(|err| document(format!("invalid XML: {err}")))?;
-        let namespaces = namespace_index(&tree);
-        let mut parsed = Self {
-            tree,
-            spans: HashMap::new(),
-            namespaces,
-        };
-        let tree = &parsed.tree;
-        let mut ranges = ranges.into_iter();
-        for node in tree.descendants(tree.root()) {
-            if let Some(text) = tree.text(node) {
-                validate_characters(text)?;
-                let span = ranges
-                    .next()
-                    .ok_or_else(|| document("XML text layout could not be retained"))?;
-                if span.cdata != matches!(tree.kind(node), NodeKind::CData(_)) {
-                    return Err(document("XML text layout could not be retained"));
-                }
-                // The lexical token map and docxml must agree before any edits.
-                if decode_span(bytes, &span)? != text {
-                    return Err(document("XML text decoding could not be retained"));
-                }
-                parsed.spans.insert(node, span);
-            }
-            if tree.name(node).is_some() {
-                validate_namespaces(&parsed, node)?;
-            }
+    pub(super) const ROOT: NodeId = 0;
+
+    fn push(&mut self, parent: Option<NodeId>, content: Content) -> NodeId {
+        let id = self.nodes.len();
+        if let Some(parent) = parent {
+            self.nodes[parent].children.push(id);
         }
-        if ranges.next().is_some() {
-            return Err(document("XML text layout could not be retained"));
+        self.nodes.push(Node {
+            parent,
+            children: Vec::new(),
+            content,
+        });
+        id
+    }
+
+    fn push_text(&mut self, parent: Option<NodeId>, bytes: &[u8], span: TextSpan) -> Result<()> {
+        if parent.is_none() {
+            return Err(document("XML has character data outside its root element"));
         }
-        Ok(parsed)
+        let value = decode_span(bytes, &span)?;
+        validate_characters(&value)?;
+        self.push(parent, Content::Text { value, span });
+        Ok(())
+    }
+
+    pub(super) fn children(&self, node: NodeId) -> &[NodeId] {
+        &self.nodes[node].children
+    }
+
+    pub(super) fn descendants(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut pending = vec![node];
+        std::iter::from_fn(move || {
+            let next = pending.pop()?;
+            pending.extend(self.children(next).iter().rev());
+            Some(next)
+        })
+    }
+
+    pub(super) fn text(&self, node: NodeId) -> Option<&str> {
+        match &self.nodes[node].content {
+            Content::Text { value, .. } => Some(value),
+            Content::Element { .. } => None,
+        }
+    }
+
+    pub(super) fn name(&self, node: NodeId) -> Option<&str> {
+        match &self.nodes[node].content {
+            Content::Element { name, .. } => Some(name),
+            Content::Text { .. } => None,
+        }
+    }
+
+    fn attrs(&self, node: NodeId) -> &[(String, String)] {
+        match &self.nodes[node].content {
+            Content::Element { attrs, .. } => attrs,
+            Content::Text { .. } => &[],
+        }
+    }
+
+    pub(super) fn attr(&self, node: NodeId, key: &str) -> Option<&str> {
+        self.attrs(node)
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
     }
 
     pub(super) fn namespace_uri(&self, node: NodeId, prefix: Option<&str>) -> Option<&str> {
@@ -79,7 +128,7 @@ impl ParsedXml {
             {
                 return Some(uri);
             }
-            ancestor = self.tree.parent(node);
+            ancestor = self.nodes[node].parent;
         }
         None
     }
@@ -93,13 +142,9 @@ impl ParsedXml {
         let mut patches = Vec::new();
         let mut size = original.len();
         for (node, replacement) in replacements {
-            if self.tree.text(node) == Some(replacement.as_str()) {
-                continue;
-            }
-            let span = self
-                .spans
-                .get(&node)
-                .ok_or_else(|| document("missing original XML text location"))?;
+            let Content::Text { span, .. } = &self.nodes[node].content else {
+                return Err(document("missing original XML text location"));
+            };
             let raw = preserve_base_spelling(original, span, &replacement)?;
             size = size
                 .checked_sub(span.range.len())
@@ -124,121 +169,131 @@ impl ParsedXml {
         result.extend_from_slice(&original[position..]);
         Ok(Some(result))
     }
-}
 
-fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
-    if bytes.len() > limits.max_xml_bytes {
-        return Err(document("XML part exceeds the XML size limit"));
-    }
-    let utf8 = std::str::from_utf8(bytes)
-        .map_err(|_| document("only UTF-8 DOCX XML parts are supported"))?;
-    validate_characters(utf8)?;
-    let mut reader = Reader::from_reader(bytes);
-    reader.config_mut().check_comments = true;
-    reader.config_mut().check_end_names = true;
-    let mut depth = 0usize;
-    let mut roots = 0usize;
-    let mut events = 0usize;
-    let mut declaration = false;
-    let mut spans: Vec<TextSpan> = Vec::new();
-    let mut pending: Option<Range<usize>> = None;
-    loop {
-        let start = usize::try_from(reader.buffer_position())
-            .map_err(|_| document("XML position overflow"))?;
-        let event = reader
-            .read_event()
-            .map_err(|err| document(format!("invalid XML: {err}")))?;
-        let end = usize::try_from(reader.buffer_position())
-            .map_err(|_| document("XML position overflow"))?;
-        events += 1;
-        if events > limits.max_xml_events {
-            return Err(document("XML exceeds the event count limit"));
+    pub(super) fn parse(bytes: &[u8], limits: Limits) -> Result<Self> {
+        if bytes.len() > limits.max_xml_bytes {
+            return Err(document("XML part exceeds the XML size limit"));
         }
-        if !matches!(event, Event::Text(_) | Event::GeneralRef(_))
-            && let Some(range) = pending.take()
-        {
-            spans.push(TextSpan {
-                range,
-                cdata: false,
-            });
-        }
-        match event {
-            Event::Start(ref element) | Event::Empty(ref element) => {
-                check_attribute_count(element, limits.max_xml_attributes_per_element)?;
-                if depth == 0 {
-                    roots += 1;
-                    if roots > 1 {
+        let utf8 = std::str::from_utf8(bytes)
+            .map_err(|_| document("only UTF-8 DOCX XML parts are supported"))?;
+        validate_characters(utf8)?;
+        // Keep reader positions relative to the original bytes, including the BOM.
+        let offset = if utf8.starts_with('\u{feff}') { 3 } else { 0 };
+        let mut reader = Reader::from_reader(&bytes[offset..]);
+        reader.config_mut().check_comments = true;
+        let mut xml = Self::default();
+        let mut open = Vec::new();
+        let mut pending: Option<Range<usize>> = None;
+        let position = |reader: &Reader<&[u8]>| {
+            usize::try_from(reader.buffer_position())
+                .map(|pos| pos + offset)
+                .map_err(|_| document("XML position overflow"))
+        };
+        for _ in 0..limits.max_xml_events {
+            let start = position(&reader)?;
+            let event = reader
+                .read_event()
+                .map_err(|err| document(format!("invalid XML: {err}")))?;
+            let end = position(&reader)?;
+            let parent = open.last().copied();
+            if !matches!(event, Event::Text(_) | Event::GeneralRef(_))
+                && let Some(range) = pending.take()
+            {
+                if bytes[range.clone()].windows(3).any(|bytes| bytes == b"]]>") {
+                    return Err(document("forbidden XML sequence ]]> in ordinary text"));
+                }
+                xml.push_text(
+                    parent,
+                    bytes,
+                    TextSpan {
+                        range,
+                        cdata: false,
+                    },
+                )?;
+            }
+            match event {
+                Event::Start(ref element) | Event::Empty(ref element) => {
+                    if parent.is_none() && !xml.nodes.is_empty() {
                         return Err(document("XML has multiple root elements"));
                     }
-                }
-                if depth >= limits.max_xml_depth {
-                    return Err(document("XML exceeds the nesting depth limit"));
-                }
-                if matches!(event, Event::Start(_)) {
-                    depth += 1;
-                }
-            }
-            Event::End(_) => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| document("XML has an unmatched closing tag"))?;
-            }
-            Event::Text(_) | Event::GeneralRef(_) => {
-                if depth == 0 {
-                    if bytes[start..end]
-                        .iter()
-                        .any(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-                    {
-                        return Err(document("XML has text outside its root element"));
+                    if open.len() >= limits.max_xml_depth {
+                        return Err(document("XML exceeds the nesting depth limit"));
                     }
-                } else if let Some(range) = &mut pending {
-                    range.end = end;
-                } else if start != end {
-                    pending = Some(start..end);
+                    let content = element_content(element, limits.max_xml_attributes_per_element)?;
+                    let id = xml.push(parent, content);
+                    if matches!(event, Event::Start(_)) {
+                        open.push(id);
+                    }
                 }
-            }
-            Event::CData(_) => {
-                if depth == 0 {
-                    return Err(document("XML has CDATA outside its root element"));
+                Event::End(_) => {
+                    open.pop()
+                        .ok_or_else(|| document("XML has an unmatched closing tag"))?;
                 }
-                spans.push(TextSpan {
-                    range: start + 9..end - 3,
-                    cdata: true,
-                });
-            }
-            Event::Decl(decl) => {
-                if declaration || roots != 0 || (start != 0 && start != 3) {
-                    return Err(document("XML declaration is misplaced"));
+                Event::Text(_) | Event::GeneralRef(_) => {
+                    if parent.is_none() {
+                        if !bytes[start..end].iter().all(u8::is_ascii_whitespace) {
+                            return Err(document("XML has text outside its root element"));
+                        }
+                    } else if start != end {
+                        pending.get_or_insert(start..end).end = end;
+                    }
                 }
-                declaration = true;
-                validate_declaration(&decl)?;
+                Event::CData(_) => xml.push_text(
+                    parent,
+                    bytes,
+                    TextSpan {
+                        range: start + 9..end - 3,
+                        cdata: true,
+                    },
+                )?,
+                Event::Decl(decl) if start == offset => validate_declaration(&decl)?,
+                Event::Decl(_) => return Err(document("XML declaration is misplaced")),
+                Event::DocType(_) => {
+                    return Err(document("DTD declarations are forbidden in DOCX XML"));
+                }
+                Event::Eof => {
+                    if !open.is_empty() || xml.nodes.is_empty() {
+                        return Err(document("XML has an unclosed or missing root element"));
+                    }
+                    xml.namespaces = namespace_index(&xml);
+                    for id in 0..xml.nodes.len() {
+                        validate_namespaces(&xml, id)?;
+                    }
+                    return Ok(xml);
+                }
+                Event::PI(pi) => {
+                    let target = std::str::from_utf8(pi.target())
+                        .map_err(|_| document("invalid XML processing instruction"))?;
+                    if target.eq_ignore_ascii_case("xml") || !valid_ncname(target) {
+                        return Err(document("invalid XML processing instruction target"));
+                    }
+                }
+                Event::Comment(_) => {}
             }
-            Event::DocType(_) => {
-                return Err(document("DTD declarations are forbidden in DOCX XML"));
-            }
-            Event::Eof => break,
-            Event::Comment(_) | Event::PI(_) => {}
         }
+        Err(document("XML exceeds the event count limit"))
     }
-    if depth != 0 || roots != 1 {
-        return Err(document("XML has an unclosed or missing root element"));
-    }
-    Ok(spans)
 }
 
-fn check_attribute_count(element: &quick_xml::events::BytesStart<'_>, limit: usize) -> Result<()> {
-    // Count with linear scanning and stop at the first excess attribute before
-    // docxml builds its tree or performs duplicate-attribute checks.
+fn element_content(element: &quick_xml::events::BytesStart<'_>, limit: usize) -> Result<Content> {
+    let utf8 = |raw: &[u8]| {
+        std::str::from_utf8(raw)
+            .map(str::to_owned)
+            .map_err(|_| document("invalid XML name"))
+    };
+    let mut attrs = Vec::new();
+    let mut names = HashSet::new();
     for (index, attribute) in element.attributes().with_checks(false).enumerate() {
         if index >= limit {
             return Err(document("XML element exceeds the attribute count limit"));
         }
         let attribute =
             attribute.map_err(|err| document(format!("invalid XML attribute: {err}")))?;
-        let name = attribute.key.as_ref();
-        // Inherited namespace URIs participate in expanded-name comparisons.
-        // Bound their size before parsing/indexing so one enormous declaration
-        // cannot multiply hashing work across every descendant attribute.
+        if attribute.value.contains(&b'<') {
+            return Err(document("literal < in XML attribute"));
+        }
+        let name = attribute.key.0;
+        // Bound inherited namespace values before expanded-name hashing.
         if (name == b"xmlns" || name.starts_with(b"xmlns:"))
             && attribute.value.len() > MAX_NAMESPACE_DECLARATION_BYTES
         {
@@ -246,24 +301,52 @@ fn check_attribute_count(element: &quick_xml::events::BytesStart<'_>, limit: usi
                 "XML namespace declaration exceeds the 1024-byte limit",
             ));
         }
+        if !names.insert(name) {
+            return Err(document("duplicate XML attribute"));
+        }
+        let value = attribute
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map_err(|err| document(format!("invalid XML attribute value: {err}")))?;
+        attrs.push((utf8(name)?, value.into_owned()));
     }
-    Ok(())
+    Ok(Content::Element {
+        name: utf8(element.name().as_ref())?,
+        attrs,
+    })
 }
 
 fn validate_declaration(decl: &quick_xml::events::BytesDecl<'_>) -> Result<()> {
-    if decl
-        .version()
-        .map_err(|err| document(err.to_string()))?
-        .as_ref()
-        != b"1.0"
-    {
+    use quick_xml::events::attributes::Attributes;
+
+    // The declaration has a fixed order. Looking up individual attributes
+    // would miss duplicates, unknown fields and malformed trailing values.
+    let raw = std::str::from_utf8(decl).map_err(|_| document("invalid XML declaration"))?;
+    let mut attrs = Attributes::new(raw, "xml".len());
+    let mut next = || {
+        attrs
+            .next()
+            .transpose()
+            .map_err(|err| document(err.to_string()))
+    };
+    let version = next()?.ok_or_else(|| document("missing XML version"))?;
+    if version.key.0 != b"version" || version.value.as_ref() != b"1.0" {
         return Err(document("only XML version 1.0 is supported"));
     }
-    if let Some(encoding) = decl.encoding() {
-        let encoding = encoding.map_err(|err| document(err.to_string()))?;
-        if !encoding.eq_ignore_ascii_case(b"utf-8") {
+    let mut field = next()?;
+    if let Some(encoding) = &field
+        && encoding.key.0 == b"encoding"
+    {
+        if !encoding.value.eq_ignore_ascii_case(b"utf-8") {
             return Err(document("only UTF-8 DOCX XML parts are supported"));
         }
+        field = next()?;
+    }
+    if let Some(standalone) = field
+        && (standalone.key.0 != b"standalone"
+            || !matches!(standalone.value.as_ref(), b"yes" | b"no")
+            || next()?.is_some())
+    {
+        return Err(document("invalid XML declaration"));
     }
     Ok(())
 }
@@ -352,9 +435,9 @@ fn validate_characters(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn namespace_index(tree: &XmlTree) -> HashMap<NodeId, HashMap<String, String>> {
+fn namespace_index(tree: &ParsedXml) -> HashMap<NodeId, HashMap<String, String>> {
     let mut namespaces = HashMap::new();
-    for node in tree.descendants(tree.root()) {
+    for node in 0..tree.nodes.len() {
         let declarations: HashMap<_, _> = tree
             .attrs(node)
             .iter()
@@ -374,16 +457,49 @@ fn namespace_index(tree: &XmlTree) -> HashMap<NodeId, HashMap<String, String>> {
     namespaces
 }
 
+// XML 1.0, productions 4 and 4a, excluding the namespace separator.
+// https://www.w3.org/TR/xml/#NT-NameStartChar
+fn valid_ncname(name: &str) -> bool {
+    fn start(c: char) -> bool {
+        matches!(c, 'a'..='z' | 'A'..='Z' | '_'
+            | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}'
+            | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}'
+            | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}'
+            | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
+    }
+    let mut chars = name.chars();
+    chars.next().is_some_and(start) && chars.all(|c| {
+        start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+    })
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    let (prefix, local) = split_name(name);
+    if !valid_ncname(local) || !prefix.is_none_or(valid_ncname) {
+        return Err(document("invalid XML qualified name"));
+    }
+    Ok(())
+}
+
 fn validate_namespaces(xml: &ParsedXml, node: NodeId) -> Result<()> {
-    let tree = &xml.tree;
-    let Some(name) = tree.name(node) else {
+    let Some(name) = xml.name(node) else {
         return Ok(());
     };
+    validate_name(name)?;
     resolve_name(xml, node, name, true)?;
     let mut names = HashSet::new();
-    for (name, value) in tree.attrs(node) {
+    for (name, value) in xml.attrs(node) {
         validate_characters(value)?;
+        validate_name(name)?;
         if name == "xmlns" || name.starts_with("xmlns:") {
+            let prefix = name.strip_prefix("xmlns:");
+            if prefix == Some("xmlns")
+                || value == XMLNS
+                || (prefix == Some("xml")) != (value == XML)
+                || (prefix.is_some() && value.is_empty())
+            {
+                return Err(document("invalid XML namespace binding"));
+            }
             continue;
         }
         let expanded = resolve_name(xml, node, name, false)?;
@@ -401,9 +517,6 @@ fn resolve_name<'a>(
     default: bool,
 ) -> Result<(&'a str, &'a str)> {
     let (prefix, local) = split_name(name);
-    if local.is_empty() || local.contains(':') || prefix == Some("") {
-        return Err(document("invalid XML qualified name"));
-    }
     let namespace = match prefix {
         Some("xml") => XML,
         Some(prefix) => xml
@@ -422,7 +535,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
 }
 
 pub(super) fn expanded_name(xml: &ParsedXml, node: NodeId) -> Option<(&str, &str)> {
-    let name = xml.tree.name(node)?;
+    let name = xml.name(node)?;
     resolve_name(xml, node, name, true).ok()
 }
 
@@ -436,7 +549,7 @@ pub(super) fn is_word(xml: &ParsedXml, node: NodeId, local: &str) -> bool {
 }
 
 pub(super) fn word_attr<'a>(xml: &'a ParsedXml, node: NodeId, local: &str) -> Option<&'a str> {
-    xml.tree.attrs(node).iter().find_map(|(name, value)| {
+    xml.attrs(node).iter().find_map(|(name, value)| {
         if split_name(name).1 != local {
             return None;
         }

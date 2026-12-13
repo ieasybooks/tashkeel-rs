@@ -126,15 +126,19 @@ pub fn ensure(model: Model, cache_root: &Path) -> Result<PathBuf> {
 }
 
 fn verify_file(path: &Path, expected: &ModelFile) -> Result<()> {
-    let mut file = File::open(path)
-        .map_err(|error| Error::Model(format!("cannot open {}: {error}", path.display())))?;
-    if !file.metadata()?.is_file() {
-        return Err(Error::Model(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
+    let cannot_open = |error| Error::Model(format!("cannot open {}: {error}", path.display()));
+    let non_file = || Error::Model(format!("{} is not a regular file", path.display()));
+    // Opening a FIFO can block indefinitely. Check before opening and confirm
+    // the type on the handle we are about to read.
+    if !fs::metadata(path).map_err(cannot_open)?.is_file() {
+        return Err(non_file());
     }
-    if file.metadata()?.len() != expected.bytes {
+    let mut file = File::open(path).map_err(cannot_open)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(non_file());
+    }
+    if metadata.len() != expected.bytes {
         return Err(Error::Model(format!(
             "{} has an unexpected size; expected {} bytes. Use a fresh model directory",
             path.display(),

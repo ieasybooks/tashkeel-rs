@@ -2,7 +2,7 @@
 
 Arabic diacritization on the CPU, as a Rust library and command-line tool. Supports Shakkelha and CATT encoder-only, UTF-8 text, and DOCX documents.
 
-The `tashkeel` command processes direct text, stdin, one UTF-8 TXT file, or one DOCX file. Original letters, punctuation, numbers, and whitespace are preserved; the eight common Arabic vowel/shadda marks are replaced. DOCX processing uses `docxml` to edit text inside the original document structure.
+The `tashkeel` command processes direct text, stdin, one UTF-8 TXT file, or one DOCX file. Original letters, punctuation, numbers, and whitespace are preserved; the eight common Arabic vowel/shadda marks are replaced. DOCX processing edits text within the original document structure.
 
 ## Install
 

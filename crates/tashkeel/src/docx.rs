@@ -1,6 +1,6 @@
 //! Diacritize DOCX text while retaining the original package and XML markup.
 //!
-//! Paragraphs are read with `docxml`'s retained XML tree. Only the eight common
+//! Paragraphs are read from a bounded XML tree. Only the eight common
 //! Arabic marks (U+064B–U+0652) may change. Marks are assigned to the original
 //! base character's text node, even when a word spans differently styled runs.
 //! See `docs/docx.md` for current-view traversal and unsupported structures.
@@ -119,7 +119,7 @@ pub fn transform_with_limits(
     for part in stories {
         let original = package.read_part(&part.name)?;
         let xml = xml::ParsedXml::parse(&original, limits)?;
-        if !xml::is_word(&xml, xml.tree.root(), part.root) {
+        if !xml::is_word(&xml, xml::ParsedXml::ROOT, part.root) {
             return Err(document(format!("invalid root element in {}", part.name)));
         }
         if let Some(updated) = story::transform(&xml, &original, limits, &mut transform)? {

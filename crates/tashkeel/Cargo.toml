@@ -11,7 +11,6 @@ keywords.workspace = true
 categories = ["text-processing"]
 
 [dependencies]
-docxml.workspace = true
 ort.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true

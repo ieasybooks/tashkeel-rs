@@ -14,7 +14,7 @@ sh scripts/cli-docs.sh
 git diff --exit-code -- docs/cli.md docs/tashkeel.1
 ```
 
-The normal test suite uses local fixtures and a local HTTP test server, without downloading weights or loading the native runtime. It exercises text reconstruction, token limits, cache corruption checks, DOCX structure preservation, invalid inputs, CLI help/completions, and output collision/cancellation behavior. Dependency advisory exceptions are explained in [dependencies](dependencies.md).
+The normal test suite uses local fixtures and a local HTTP test server, without downloading weights or loading the native runtime. It exercises text reconstruction, token limits, cache corruption checks, DOCX structure preservation, invalid inputs, CLI help/completions, and output collision/cancellation behavior. See [dependencies](dependencies.md) for dependency checks and notices.
 
 ## Real model checks
 

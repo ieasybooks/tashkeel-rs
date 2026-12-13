@@ -70,7 +70,7 @@ Model cache root [default: tashkeel in the operating system's user cache directo
 Require verified cached or local model files; never download.
 .TP
 \fB\-\-ort\-library\fR \fI<PATH>\fR
-CPU ONNX Runtime shared library (.so, .dylib or .dll). Otherwise use ORT_DYLIB_PATH, the bundled library beside tashkeel, then the system search path.
+CPU ONNX Runtime shared library (.so, .dylib or .dll). Otherwise use ORT_DYLIB_PATH or the library beside tashkeel. Windows and macOS require one of these paths. Other platforms can also use the system search path.
 .TP
 \fB\-\-threads\fR \fI<N>\fR
 Native inference threads; must be greater than zero.

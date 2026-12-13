@@ -48,11 +48,11 @@ fn main() -> ExitCode {
                 Some(tashkeel::Error::Cancelled)
             ) =>
         {
-            eprintln!("interrupted");
+            let _ = writeln!(io::stderr().lock(), "interrupted");
             ExitCode::from(EXIT_INTERRUPTED)
         }
         Err(error) => {
-            eprintln!("error: {error:#}");
+            let _ = writeln!(io::stderr().lock(), "error: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -168,7 +168,12 @@ impl ProgressOutput {
     fn update(&mut self, progress: Progress) {
         if self.visible {
             self.started = true;
-            eprint!("\rChunks: {}/{}   ", progress.completed, progress.total);
+            let _ = write!(
+                io::stderr().lock(),
+                "\rChunks: {}/{}   ",
+                progress.completed,
+                progress.total
+            );
             let _ = io::stderr().flush();
         }
     }
@@ -177,7 +182,7 @@ impl ProgressOutput {
 impl Drop for ProgressOutput {
     fn drop(&mut self) {
         if self.started {
-            eprintln!();
+            let _ = writeln!(io::stderr().lock());
         }
     }
 }

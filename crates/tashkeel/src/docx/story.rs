@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use docxml::xml::{NodeId, NodeKind, XmlTree};
-
-use super::xml::{self, MC, ParsedXml, WORD, expanded_name, is_element, is_word, word_attr};
+use super::xml::{
+    self, MC, NodeId, ParsedXml, WORD, expanded_name, is_element, is_word, word_attr,
+};
 use super::{Limits, document, is_mark};
 use crate::Result;
 
@@ -21,13 +21,13 @@ struct Paragraph {
 
 struct Walker<'a, F> {
     xml: &'a ParsedXml,
-    tree: &'a XmlTree,
     limits: Limits,
     callback: &'a mut F,
     paragraph: Option<Paragraph>,
     /// True for the displayed result, false for the field instruction phase.
     fields: Vec<bool>,
     replacements: HashMap<NodeId, String>,
+    remaining_bytes: usize,
 }
 
 pub(super) fn transform(
@@ -38,14 +38,14 @@ pub(super) fn transform(
 ) -> Result<Option<Vec<u8>>> {
     let mut walker = Walker {
         xml,
-        tree: &xml.tree,
         limits,
         callback,
         paragraph: None,
         fields: Vec::new(),
         replacements: HashMap::new(),
+        remaining_bytes: limits.max_xml_bytes.min(limits.max_part_bytes),
     };
-    walker.walk(xml.tree.root())?;
+    walker.walk(ParsedXml::ROOT)?;
     walker.finish_fields()?;
     xml.patched(original, walker.replacements, limits.max_xml_bytes)
 }
@@ -98,9 +98,9 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                 "ruby annotations are unsupported; their base and annotation text cannot share paragraph context",
             )),
             "sdt" => {
-                if self.tree.children(node).iter().any(|&child| {
+                if self.xml.children(node).iter().any(|&child| {
                     is_word(self.xml, child, "sdtPr")
-                        && self.tree.descendants(child).any(|property| {
+                        && self.xml.descendants(child).any(|property| {
                             is_word(self.xml, property, "dataBinding")
                                 || is_word(self.xml, property, "dropDownList")
                                 || is_word(self.xml, property, "comboBox")
@@ -118,7 +118,7 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn children(&mut self, node: NodeId) -> Result<()> {
-        for &child in self.tree.children(node) {
+        for &child in self.xml.children(node) {
             self.walk(child)?;
         }
         Ok(())
@@ -127,11 +127,11 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     fn paragraph(&mut self, node: NodeId) -> Result<()> {
         // Accepting a deleted paragraph mark would merge paragraphs. Refuse
         // instead of silently giving the callback a different current view.
-        if self.tree.children(node).iter().any(|&property| {
+        if self.xml.children(node).iter().any(|&property| {
             is_word(self.xml, property, "pPr")
-                && self.tree.children(property).iter().any(|&run| {
+                && self.xml.children(property).iter().any(|&run| {
                     is_word(self.xml, run, "rPr")
-                        && self.tree.children(run).iter().any(|&revision| {
+                        && self.xml.children(run).iter().any(|&revision| {
                             is_word(self.xml, revision, "del")
                                 || is_word(self.xml, revision, "moveFrom")
                         })
@@ -162,16 +162,12 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
         if self.paragraph.is_none() {
             return Err(document("Word text outside a paragraph is unsupported"));
         }
-        for &child in self.tree.children(node) {
-            match self.tree.kind(child) {
-                NodeKind::Text(text) | NodeKind::CData(text) => {
-                    self.segment(Some(child), text.clone())?;
-                }
-                NodeKind::Comment(_) | NodeKind::Pi(_) => {}
-                NodeKind::Element(_) => {
-                    return Err(document("nested elements inside Word text are unsupported"));
-                }
-            }
+        for &child in self.xml.children(node) {
+            let text = self
+                .xml
+                .text(child)
+                .ok_or_else(|| document("nested elements inside Word text are unsupported"))?;
+            self.segment(Some(child), text.to_owned())?;
         }
         Ok(())
     }
@@ -226,6 +222,9 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn separate_story(&mut self, node: NodeId) -> Result<()> {
+        if self.fields.contains(&false) {
+            return Ok(());
+        }
         let paragraph = self.paragraph.take();
         let fields = std::mem::take(&mut self.fields);
         self.children(node)?;
@@ -236,7 +235,7 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn text_boxes(&mut self, node: NodeId) -> Result<()> {
-        for &child in self.tree.children(node) {
+        for &child in self.xml.children(node) {
             if is_word(self.xml, child, "txbxContent") {
                 self.separate_story(child)?;
             } else if is_element(self.xml, child, MC, "AlternateContent") {
@@ -250,10 +249,10 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn deleted_property(&self, node: NodeId, property: &str, revision: &str) -> bool {
-        self.tree.children(node).iter().any(|&child| {
+        self.xml.children(node).iter().any(|&child| {
             is_word(self.xml, child, property)
                 && self
-                    .tree
+                    .xml
                     .children(child)
                     .iter()
                     .any(|&item| is_word(self.xml, item, revision))
@@ -261,15 +260,17 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
     }
 
     fn alternate(&self, node: NodeId) -> Result<NodeId> {
+        let mut has_choice = false;
         let mut selected = None;
         let mut fallback = None;
-        for &child in self.tree.children(node) {
+        for &child in self.xml.children(node) {
             if is_element(self.xml, child, MC, "Choice") {
+                has_choice = true;
                 if fallback.is_some() {
                     return Err(document("AlternateContent Choice follows its Fallback"));
                 }
                 let requires = self
-                    .tree
+                    .xml
                     .attr(child, "Requires")
                     .filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| document("AlternateContent Choice lacks Requires"))?;
@@ -287,9 +288,17 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
                 if fallback.replace(child).is_some() {
                     return Err(document("multiple AlternateContent fallbacks"));
                 }
-            } else if self.tree.name(child).is_some() {
+            } else if self.xml.name(child).is_some()
+                || self
+                    .xml
+                    .text(child)
+                    .is_some_and(|text| !text.trim_ascii().is_empty())
+            {
                 return Err(document("unexpected AlternateContent child"));
             }
+        }
+        if !has_choice {
+            return Err(document("AlternateContent must have at least one Choice"));
         }
         selected
             .or(fallback)
@@ -363,6 +372,12 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
             if let Some(node) = segment.node
                 && segment.text != output
             {
+                // Even if all later text shrinks, these bytes must fit. The final
+                // patch checks the exact size including markup and entity spelling.
+                self.remaining_bytes = self
+                    .remaining_bytes
+                    .checked_sub(output.len())
+                    .ok_or_else(|| document("edited text exceeds the XML part size limit"))?;
                 self.replacements.insert(node, output);
             }
         }
