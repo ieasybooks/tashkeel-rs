@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 
+from output_paths import check_output_paths
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLD_SHA256 = "4e851ff836f0a178abb15d9f4a8bcf92748b77cc0d67030d9fae2fbe698baa12"
@@ -54,6 +55,13 @@ def main():
 
     vocabulary_path = ROOT / "crates/tashkeel/data/shakkelha.json"
     model_path = args.model_dir / "model.onnx"
+    input_path = args.output_dir / "input.txt"
+    output_path = args.output_dir / "predicted.txt"
+    stderr_path = args.output_dir / "stderr.txt"
+    check_output_paths(parser,
+                       inputs=[args.binary, args.gold, args.evaluator, args.baseline, args.ort_library,
+                               model_path, vocabulary_path, Path(__file__)],
+                       outputs=[input_path, output_path, stderr_path, args.report])
     for path, expected in [
         (args.gold, GOLD_SHA256), (args.evaluator, EVALUATOR_SHA256),
         (model_path, MODEL_SHA256), (vocabulary_path, VOCABULARY_SHA256),
@@ -79,14 +87,6 @@ def main():
         if not re.search(rf"--{flag}\b(?:(?!--).)*?\(default: {value}\)", help_text, re.S):
             raise ValueError(f"binary does not advertise the expected --{flag} default")
 
-    input_path = args.output_dir / "input.txt"
-    output_path = args.output_dir / "predicted.txt"
-    stderr_path = args.output_dir / "stderr.txt"
-    inputs = {path.resolve() for path in [args.binary, args.gold, args.evaluator, args.baseline,
-                                         args.ort_library, model_path, vocabulary_path, Path(__file__)]}
-    outputs = [path.resolve() for path in [input_path, output_path, stderr_path, args.report]]
-    if len(set(outputs)) != len(outputs) or inputs.intersection(outputs):
-        parser.error("output paths must be distinct and must not overwrite inputs")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     input_path.write_bytes(source_bytes)
     command = [str(args.binary), "-", "--model", "shakkelha", "--model-dir", str(args.model_dir),

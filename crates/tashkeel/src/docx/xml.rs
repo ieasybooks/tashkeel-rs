@@ -178,6 +178,12 @@ impl ParsedXml {
             .map(|(_, value)| value.as_str())
     }
 
+    pub(super) fn preserves_space(&self, node: NodeId) -> bool {
+        std::iter::successors(Some(node), |&id| self.nodes[id].parent)
+            .find_map(|id| self.attr(id, "xml:space"))
+            == Some("preserve")
+    }
+
     pub(super) fn namespace_uri(&self, node: NodeId, prefix: Option<&str>) -> Option<&str> {
         let prefix = prefix.unwrap_or("");
         let mut ancestor = Some(node);

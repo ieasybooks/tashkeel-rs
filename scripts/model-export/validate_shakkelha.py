@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from output_paths import check_output_paths
 from export_shakkelha import MODEL_SHA256, load_weights, reference, sha256
 
 VOCABULARY = Path(__file__).resolve().parents[2] / "crates/tashkeel/data/shakkelha.json"
@@ -37,8 +38,10 @@ def main():
     args = parser.parse_args()
     if args.limit < 0:
         parser.error("--limit cannot be negative")
-    if any(args.output.resolve() == path.resolve() for path in [args.gold, args.published, args.model, args.checkpoint]):
-        parser.error("--output must differ from input files")
+    check_output_paths(parser,
+                       inputs=[args.model, args.checkpoint, args.gold, args.published,
+                               args.evaluator, VOCABULARY, Path(__file__)],
+                       outputs=[args.output, args.report])
     if sha256(args.model) != MODEL_SHA256:
         raise ValueError("model hash does not match the pinned sigmoid export")
     vocabulary = json.loads(VOCABULARY.read_text(encoding="utf-8"))

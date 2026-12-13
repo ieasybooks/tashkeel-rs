@@ -14,6 +14,7 @@ struct Segment<'a> {
 #[derive(Default)]
 struct Paragraph<'a> {
     segments: Vec<Segment<'a>>,
+    text_elements: Vec<(NodeId, std::ops::Range<usize>)>,
     bytes: usize,
 }
 
@@ -149,6 +150,7 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
             .take()
             .ok_or_else(|| document("missing paragraph context"))?;
         paragraph.transform(
+            self.xml,
             self.callback,
             self.limits.max_paragraph_bytes,
             &mut self.edits,
@@ -163,10 +165,16 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
         if self.in_instruction() {
             return Ok(());
         }
-        if self.paragraph.is_none() {
-            return Err(document("Word text outside a paragraph is unsupported"));
-        }
-        for &child in self.xml.children(node) {
+        let paragraph = self
+            .paragraph
+            .as_mut()
+            .ok_or_else(|| document("Word text outside a paragraph is unsupported"))?;
+        let start = paragraph.segments.len();
+        let children = self.xml.children(node);
+        paragraph
+            .text_elements
+            .push((node, start..start + children.len()));
+        for &child in children {
             let (text, span) = self
                 .xml
                 .payload(child)
@@ -310,9 +318,18 @@ impl<'a, F: FnMut(&str) -> Result<String>> Walker<'a, F> {
     }
 }
 
+const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn visible_bases(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.trim_matches(XML_SPACE)
+        .chars()
+        .filter(|&ch| !is_mark(ch))
+}
+
 impl Paragraph<'_> {
     fn transform(
         self,
+        xml: &ParsedXml,
         callback: &mut impl FnMut(&str) -> Result<String>,
         limit: usize,
         edits: &mut xml::Edits<'_>,
@@ -374,6 +391,21 @@ impl Paragraph<'_> {
             return Err(document(
                 "transformation removed base characters, punctuation, or whitespace",
             ));
+        }
+        // Word consumers can trim a whole w:t after its leading mark moves
+        // into another run. Comments and CDATA are not trimming boundaries.
+        for (node, range) in self.text_elements {
+            let segments = &self.segments[range.clone()];
+            if !segments.iter().any(|s| s.text.contains(XML_SPACE)) {
+                continue;
+            }
+            let before: String = segments.iter().map(|s| s.text).collect();
+            let after = outputs[range].concat();
+            if !visible_bases(&before).eq(visible_bases(&after)) && !xml.preserves_space(node) {
+                return Err(document(
+                    "diacritic replacement would change visible whitespace in Word text",
+                ));
+            }
         }
         for (segment, output) in self.segments.into_iter().zip(outputs) {
             if let Some(span) = segment.span

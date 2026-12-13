@@ -16,6 +16,8 @@ import numpy as np
 import onnx
 from onnx import TensorProto as T, helper as H, numpy_helper as N
 
+from output_paths import check_output_paths
+
 COMMIT = "2214779456a905964d764dc4921fb70aa0d0aab6"
 CHECKPOINT = "models/rnn_models/3_normalized_model/big_data/lstm/avg_20.ckpt"
 CHECKPOINT_SHA256 = "46b18b13c3e3f9a45434d1ba70086e0ab6556456b6e3282b02bfb16ec4eed1ca"
@@ -167,6 +169,8 @@ def main():
     parser.add_argument("--gpu-checkpoint", type=Path)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    check_output_paths(parser, inputs=[args.checkpoint, args.gpu_checkpoint, Path(__file__)],
+                       outputs=[args.output, args.report])
     report = {"model_sha256": export(args.checkpoint, args.output), "checkpoint_sha256": CHECKPOINT_SHA256}
     if args.gpu_checkpoint:
         report["gpu_weight_comparison"] = compare_gpu_checkpoint(args.checkpoint, args.gpu_checkpoint)

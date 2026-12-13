@@ -983,3 +983,41 @@ fn validates_xml_declarations_and_processing_instruction_targets() {
         valid.replace("كتب", "كَتَبَ").as_bytes()
     );
 }
+
+#[test]
+fn refuses_mark_changes_that_would_hide_or_reveal_word_spaces() {
+    for body in [
+        "<w:r><w:t>ب</w:t></w:r><w:r><w:t>َ ك</w:t></w:r>",
+        "<w:r><w:t>ب َ</w:t><w:t>ك</w:t></w:r>",
+        "<w:r><w:t>ب</w:t><w:t><![CDATA[َ]]><!--keep-->&#32;ك</w:t></w:r>",
+        "<w:r xml:space='preserve'><w:t>ب</w:t><w:t xml:space='default'>َ ك</w:t></w:r>",
+    ] {
+        let xml = package_xml(&format!("<w:p>{body}</w:p>"));
+        let input = pack(&parts(&xml));
+        assert_eq!(transform(&input, |text| Ok(text.into())).unwrap(), input);
+        assert!(
+            matches!(transform(&input, add_fatha), Err(Error::Document(message))
+                       if message.contains("whitespace")),
+            "{body}"
+        );
+    }
+
+    let xml = package_xml("<w:p><w:r><w:t>ب </w:t></w:r></w:p>");
+    let input = pack(&parts(&xml));
+    assert!(matches!(
+        transform(&input, |_| Ok("ب َ".into())),
+        Err(Error::Document(_))
+    ));
+}
+
+#[test]
+fn respects_inherited_space_and_checks_whitespace_across_each_whole_text_element() {
+    let body = "<w:p xml:space='preserve'><w:r><w:t>ب</w:t><w:t>َ ك</w:t></w:r></w:p>\
+                <w:p><w:r><w:t>ب<!--keep-->َ ك</w:t></w:r></w:p>";
+    let xml = package_xml(body);
+    let output = transform(&pack(&parts(&xml)), add_fatha).unwrap();
+    let expected = xml
+        .replace("ب</w:t><w:t>َ ك", "بَ</w:t><w:t> كَ")
+        .replace("ب<!--keep-->َ ك", "بَ<!--keep--> كَ");
+    assert_eq!(unpack(&output)["word/document.xml"], expected.as_bytes());
+}

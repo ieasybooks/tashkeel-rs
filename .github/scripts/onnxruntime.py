@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import platform
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 
@@ -51,7 +52,8 @@ def main():
     output = (args.output or Path("target") / "onnxruntime" / target).resolve()
     output.mkdir(parents=True, exist_ok=True)
     archive_path = output / f"{root}.{extension}"
-    if archive_path.is_file():
+    cached = archive_path.is_file()
+    if cached:
         data = archive_path.read_bytes()
     else:
         request = urllib.request.Request(url, headers={"User-Agent": "tashkeel-rs runtime setup"})
@@ -59,7 +61,30 @@ def main():
             data = response.read(size + 1)
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
         raise SystemExit(f"ONNX Runtime archive size or SHA-256 mismatch: {archive_path}")
-    archive_path.write_bytes(data)
+    # Keep an existing installation usable if extraction or any write fails.
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        staging = Path(directory)
+        if not cached:
+            (staging / archive_path.name).write_bytes(data)
+        installed, supporting = extract(data, staging, root, name, extension, args.include_headers)
+        manifest = {"version": VERSION, "target": target, "url": url, "sha256": digest}
+        (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        if not cached:
+            (staging / archive_path.name).replace(archive_path)
+        for relative in (*supporting, installed, "manifest.json"):
+            destination = output / relative
+            destination.parent.mkdir(exist_ok=True)
+            (staging / relative).replace(destination)
+    runtime = output / installed
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+            env.write(f"ORT_DYLIB_PATH={runtime}\nTASHKEEL_RUNTIME_DIR={output}\n")
+            if args.include_headers:
+                env.write(f"TASHKEEL_TEST_ORT_INCLUDE_DIR={output / 'include'}\n")
+    print(runtime)
+
+
+def extract(data, output, root, name, extension, include_headers):
     if name.startswith("linux"):
         library, installed = f"lib/libonnxruntime.so.{VERSION}", "libonnxruntime.so"
     elif name.startswith("osx"):
@@ -67,7 +92,7 @@ def main():
     else:
         library, installed = "lib/onnxruntime.dll", "onnxruntime.dll"
     selected = {library: installed, "LICENSE": "ONNXRUNTIME-LICENSE", "ThirdPartyNotices.txt": "ONNXRUNTIME-NOTICES"}
-    if args.include_headers:
+    if include_headers:
         (output / "include").mkdir(exist_ok=True)
         for header in ("onnxruntime_c_api.h", "onnxruntime_ep_c_api.h", "onnxruntime_error_code.h"):
             selected[f"include/{header}"] = f"include/{header}"
@@ -89,14 +114,7 @@ def main():
                 if stream is None:
                     raise SystemExit(f"Missing runtime file: {source}")
                 (output / destination).write_bytes(stream.read())
-    runtime = output / installed
-    (output / "manifest.json").write_text(json.dumps({"version": VERSION, "target": target, "url": url, "sha256": digest}, indent=2) + "\n")
-    if os.environ.get("GITHUB_ENV"):
-        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-            env.write(f"ORT_DYLIB_PATH={runtime}\nTASHKEEL_RUNTIME_DIR={output}\n")
-            if args.include_headers:
-                env.write(f"TASHKEEL_TEST_ORT_INCLUDE_DIR={output / 'include'}\n")
-    print(runtime)
+    return installed, [name for name in selected.values() if name != installed]
 
 
 if __name__ == "__main__":
