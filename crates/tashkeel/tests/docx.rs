@@ -843,3 +843,20 @@ fn bounds_inherited_namespace_values_before_expanded_name_hashing() {
         ));
     }
 }
+
+#[test]
+fn stops_when_retained_edits_alone_exceed_the_xml_budget() {
+    let xml = package_xml(&"<w:p><w:r><w:t>ب</w:t></w:r></w:p>".repeat(8));
+    let input = pack(&parts(&xml));
+    let limits = Limits {
+        max_xml_bytes: 1024,
+        ..Limits::default()
+    };
+    let mut calls = 0;
+    let result = transform_with_limits(&input, limits, |text| {
+        calls += 1;
+        Ok(format!("{text}{}", "َ".repeat(300)))
+    });
+    assert!(matches!(result, Err(Error::Document(_))));
+    assert!(calls <= 2, "stored {calls} expanded paragraphs");
+}

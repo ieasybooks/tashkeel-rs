@@ -28,6 +28,7 @@ struct Walker<'a, F> {
     /// True for the displayed result, false for the field instruction phase.
     fields: Vec<bool>,
     replacements: HashMap<NodeId, String>,
+    remaining_bytes: usize,
 }
 
 pub(super) fn transform(
@@ -44,6 +45,7 @@ pub(super) fn transform(
         paragraph: None,
         fields: Vec::new(),
         replacements: HashMap::new(),
+        remaining_bytes: limits.max_xml_bytes.min(limits.max_part_bytes),
     };
     walker.walk(xml.tree.root())?;
     walker.finish_fields()?;
@@ -363,6 +365,12 @@ impl<F: FnMut(&str) -> Result<String>> Walker<'_, F> {
             if let Some(node) = segment.node
                 && segment.text != output
             {
+                // Even if all later text shrinks, these bytes must fit. The final
+                // patch checks the exact size including markup and entity spelling.
+                self.remaining_bytes = self
+                    .remaining_bytes
+                    .checked_sub(output.len())
+                    .ok_or_else(|| document("edited text exceeds the XML part size limit"))?;
                 self.replacements.insert(node, output);
             }
         }
