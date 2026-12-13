@@ -917,3 +917,15 @@ fn rejects_literal_cdata_terminators_and_misplaced_xml_declarations() {
     let input = pack(&parts(&valid));
     assert_eq!(transform(&input, add_fatha).unwrap(), input);
 }
+
+#[test]
+fn xml_bom_is_retained_and_does_not_shift_text_edits() {
+    for declaration in ["", "<?xml version='1.0'?>"] {
+        let body = package_xml("<w:p><w:r><w:t>كتب &amp; <![CDATA[باب]]></w:t></w:r></w:p>");
+        let xml = format!("\u{feff}{declaration}{body}");
+        let input = pack(&parts(&xml));
+        let output = transform(&input, add_fatha).unwrap();
+        let expected = xml.replace("كتب", "كَتَبَ").replace("باب", "بَابَ");
+        assert_eq!(unpack(&output)["word/document.xml"], expected.as_bytes());
+    }
+}

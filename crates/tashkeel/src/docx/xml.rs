@@ -31,6 +31,18 @@ struct TextSpan {
     cdata: bool,
 }
 
+impl TextSpan {
+    fn ordinary(bytes: &[u8], range: Range<usize>) -> Result<Self> {
+        if bytes[range.clone()].windows(3).any(|bytes| bytes == b"]]>") {
+            return Err(document("forbidden XML sequence ]]> in ordinary text"));
+        }
+        Ok(Self {
+            range,
+            cdata: false,
+        })
+    }
+}
+
 impl ParsedXml {
     pub(super) fn parse(bytes: &[u8], limits: Limits) -> Result<Self> {
         let ranges = preflight(bytes, limits)?;
@@ -133,7 +145,10 @@ fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
     let utf8 = std::str::from_utf8(bytes)
         .map_err(|_| document("only UTF-8 DOCX XML parts are supported"))?;
     validate_characters(utf8)?;
-    let mut reader = Reader::from_reader(bytes);
+    // quick-xml reports positions relative to the data after the UTF-8 BOM.
+    // Patches address the original part, including that prefix.
+    let offset = if utf8.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut reader = Reader::from_reader(&bytes[offset..]);
     reader.config_mut().check_comments = true;
     reader.config_mut().check_end_names = true;
     let mut depth = 0usize;
@@ -157,10 +172,7 @@ fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
         if !matches!(event, Event::Text(_) | Event::GeneralRef(_))
             && let Some(range) = pending.take()
         {
-            spans.push(TextSpan {
-                range,
-                cdata: false,
-            });
+            spans.push(TextSpan::ordinary(bytes, range)?);
         }
         match event {
             Event::Start(ref element) | Event::Empty(ref element) => {
@@ -183,21 +195,18 @@ fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
                     .checked_sub(1)
                     .ok_or_else(|| document("XML has an unmatched closing tag"))?;
             }
-            Event::Text(ref text) if text.windows(3).any(|bytes| bytes == b"]]>") => {
-                return Err(document("forbidden XML sequence ]]> in ordinary text"));
-            }
             Event::Text(_) | Event::GeneralRef(_) => {
                 if depth == 0 {
-                    if bytes[start..end]
+                    if bytes[offset + start..offset + end]
                         .iter()
                         .any(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
                     {
                         return Err(document("XML has text outside its root element"));
                     }
                 } else if let Some(range) = &mut pending {
-                    range.end = end;
+                    range.end = offset + end;
                 } else if start != end {
-                    pending = Some(start..end);
+                    pending = Some(offset + start..offset + end);
                 }
             }
             Event::CData(_) => {
@@ -205,7 +214,7 @@ fn preflight(bytes: &[u8], limits: Limits) -> Result<Vec<TextSpan>> {
                     return Err(document("XML has CDATA outside its root element"));
                 }
                 spans.push(TextSpan {
-                    range: start + 9..end - 3,
+                    range: offset + start + 9..offset + end - 3,
                     cdata: true,
                 });
             }
