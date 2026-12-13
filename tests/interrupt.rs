@@ -46,7 +46,7 @@ impl Running {
         while self.child().try_wait().unwrap().is_none() {
             assert!(
                 Instant::now() < deadline,
-                "Ctrl-C did not stop the blocked CLI"
+                "CLI did not exit within five seconds"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -192,4 +192,24 @@ fn first_ctrl_c_exits_during_model_setup_and_explicit_download() {
         }
         drop(connection);
     }
+}
+
+#[test]
+fn model_verification_rejects_named_pipes_without_waiting_for_a_writer() {
+    let directory = tempfile::tempdir().unwrap();
+    let fifo = directory.path().join("model.onnx");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let process = command(directory.path())
+        .args(["--model", "shakkelha", "--model-dir", ".", "--text", "كتب"])
+        .spawn()
+        .unwrap();
+    let output = Running(Some(process)).finish();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a regular file"));
 }
