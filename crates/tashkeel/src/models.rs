@@ -24,24 +24,23 @@ pub struct ModelFile {
     pub sha256: &'static str,
 }
 
-const SHAKKELHA_FILES: &[ModelFile] = &[ModelFile {
+pub(crate) const SHAKKELHA: ModelFile = ModelFile {
     name: "model.onnx",
     bytes: 10_777_454,
     sha256: "41ed03075e80847aaef2bfdb65f123b7f225ff6a179a507b1ec3e6152184fa71",
-}];
+};
 
-const CATT_FILES: &[ModelFile] = &[
-    ModelFile {
-        name: "encoder.onnx",
-        bytes: 77_915_147,
-        sha256: "437a99c032ec7de4249280efbc4dce2d0532f95c9fe8356debf24ce05a34ba6a",
-    },
-    ModelFile {
-        name: "decoder.onnx",
-        bytes: 37_294,
-        sha256: "e6575bdba8623bf51a6d459fc4955e8a98aa3c6c2ffc5abffac26e883792bc80",
-    },
-];
+pub(crate) const CATT_ENCODER: ModelFile = ModelFile {
+    name: "encoder.onnx",
+    bytes: 77_915_147,
+    sha256: "437a99c032ec7de4249280efbc4dce2d0532f95c9fe8356debf24ce05a34ba6a",
+};
+
+pub(crate) const CATT_DECODER: ModelFile = ModelFile {
+    name: "decoder.onnx",
+    bytes: 37_294,
+    sha256: "e6575bdba8623bf51a6d459fc4955e8a98aa3c6c2ffc5abffac26e883792bc80",
+};
 
 const SHAKKELHA_URL: &str = "https://github.com/ieasybooks/tashkeel-rs/releases/download/models-v1/shakkelha_normalized_big_avg20_sigmoid.onnx";
 const CATT_URL: &str = "https://github.com/abjadai/catt/releases/download/v2/eo_model_onnx.zip";
@@ -55,8 +54,8 @@ const CATT_ARCHIVE: ModelFile = ModelFile {
 /// The immutable model files required by a backend.
 pub fn files(model: Model) -> &'static [ModelFile] {
     match model {
-        Model::Shakkelha => SHAKKELHA_FILES,
-        Model::Catt => CATT_FILES,
+        Model::Shakkelha => &[SHAKKELHA],
+        Model::Catt => &[CATT_ENCODER, CATT_DECODER],
     }
 }
 
@@ -103,8 +102,8 @@ pub fn ensure(model: Model, cache_root: &Path) -> Result<PathBuf> {
         Model::Shakkelha => download(
             &client,
             SHAKKELHA_URL,
-            &SHAKKELHA_FILES[0],
-            &staging.path().join("model.onnx"),
+            &SHAKKELHA,
+            &staging.path().join(SHAKKELHA.name),
         )?,
         Model::Catt => {
             let archive = staging.path().join(CATT_ARCHIVE.name);
@@ -214,12 +213,12 @@ fn download(client: &Client, url: &str, expected: &ModelFile, path: &Path) -> Re
 fn extract_catt(archive: &Path, directory: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(archive)?)
         .map_err(|error| Error::Model(format!("invalid model archive: {error}")))?;
-    if zip.len() != CATT_FILES.len() {
+    if zip.len() != files(Model::Catt).len() {
         return Err(Error::Model(
             "unexpected entries in the CATT archive".into(),
         ));
     }
-    for expected in CATT_FILES {
+    for expected in files(Model::Catt) {
         // Extract only known names, never paths supplied by the archive.
         let mut entry = zip
             .by_name(expected.name)

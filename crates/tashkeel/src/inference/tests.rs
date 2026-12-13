@@ -65,10 +65,7 @@ fn check_fixtures(model: Model, fixtures: &[fixtures::Fixture]) {
     for fixture in fixtures {
         let encoded = diacritizer.tokenizer.encode(fixture.text);
         assert_eq!(encoded.ids, fixture.ids);
-        let labels = diacritizer
-            .backend
-            .predict(&encoded.ids, diacritizer.tokenizer.class_count())
-            .unwrap();
+        let labels = diacritizer.backend.predict(&encoded.ids).unwrap();
         assert_eq!(
             labels,
             fixture.labels,

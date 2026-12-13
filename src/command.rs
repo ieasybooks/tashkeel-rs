@@ -9,7 +9,7 @@ use usage_rs::embedded::{Exit, Outcome};
 use usage_rs::install::{Env, Loading, OnForeign, Wrote};
 
 use crate::cli::{Cli, Command, Completions, ModelCommand};
-use crate::document;
+use crate::document::{self, nonempty_path};
 
 /// Expand argument files and let Usage render help and validation errors.
 pub(crate) fn parse() -> Result<Command, ExitCode> {
@@ -51,14 +51,9 @@ fn parse_from<'v>(argv: &[&'v OsStr]) -> Result<Command, usage_rs::Error<'static
     }
     if let Command::Models(models) = &cli.command
         && let ModelCommand::Download(args) = &models.command
-        && args
-            .cache_dir
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
     {
-        return Err(ValidationError::field("--cache-dir")
-            .reason("must not be an empty path")
-            .into_parse_error());
+        nonempty_path("--cache-dir", args.cache_dir.as_deref())
+            .map_err(ValidationError::into_parse_error)?;
     }
     Ok(cli.command)
 }
@@ -79,15 +74,9 @@ fn validate(args: &crate::cli::Args) -> Result<(), ValidationError> {
         return Err(ValidationError::field("--chunk-size")
             .reason("must be a representable Unicode character count"));
     }
-    for (flag, path) in [
-        ("--model-dir", args.model_dir.as_ref()),
-        ("--cache-dir", args.cache_dir.as_ref()),
-        ("--ort-library", args.ort_library.as_ref()),
-    ] {
-        if path.is_some_and(|path| path.as_os_str().is_empty()) {
-            return Err(ValidationError::field(flag).reason("must not be an empty path"));
-        }
-    }
+    nonempty_path("--model-dir", args.model_dir.as_deref())?;
+    nonempty_path("--cache-dir", args.cache_dir.as_deref())?;
+    nonempty_path("--ort-library", args.ort_library.as_deref())?;
     document::validate_paths(args)
 }
 

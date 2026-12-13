@@ -14,6 +14,8 @@ use crate::{
 
 mod runtime;
 
+pub(crate) const CATT_POSITIONS: usize = 1024;
+
 /// Supported model architectures and their embedded vocabularies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Model {
@@ -24,6 +26,13 @@ pub enum Model {
 }
 
 impl Model {
+    pub(crate) const fn class_count(self) -> usize {
+        match self {
+            Self::Shakkelha => 19,
+            Self::Catt => 18,
+        }
+    }
+
     /// Stable model identifier used in cache directories and configuration.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -202,7 +211,7 @@ impl Diacritizer {
         mut progress: impl FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<String> {
         let chunks = text::chunks(text, self.options.chunk_size, &self.tokenizer);
-        let total = chunks.len();
+        let total = chunks.clone().count();
         if progress(Progress {
             completed: 0,
             total,
@@ -212,12 +221,10 @@ impl Diacritizer {
             return Err(Error::Cancelled);
         }
         let mut output = String::with_capacity(text.len());
-        for (index, chunk) in chunks.into_iter().enumerate() {
+        for (index, chunk) in chunks.enumerate() {
             let encoded = self.tokenizer.encode(chunk);
             if encoded.has_targets() {
-                let labels = self
-                    .backend
-                    .predict(&encoded.ids, self.tokenizer.class_count())?;
+                let labels = self.backend.predict(&encoded.ids)?;
                 output.push_str(&self.tokenizer.render(chunk, &encoded, &labels)?);
             } else {
                 output.extend(chunk.chars().filter(|&c| !text::is_tashkeel(c)));

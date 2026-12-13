@@ -45,9 +45,70 @@ enum Content {
     },
 }
 
-struct TextSpan {
+pub(super) struct TextSpan {
     range: Range<usize>,
     cdata: bool,
+}
+
+// Bind every edit to its original XML payload. Replacements may arrive out
+// of order because nested text boxes are processed before their paragraph.
+pub(super) struct Edits<'a> {
+    original: &'a [u8],
+    patches: Vec<(Range<usize>, String)>,
+    remaining: usize,
+}
+
+impl<'a> Edits<'a> {
+    pub(super) fn new(original: &'a [u8], limits: Limits) -> Self {
+        Self {
+            original,
+            patches: Vec::new(),
+            remaining: limits.max_xml_bytes.min(limits.max_part_bytes),
+        }
+    }
+
+    pub(super) fn replace(&mut self, span: &TextSpan, text: &str) -> Result<()> {
+        let replacement = preserve_base_spelling(self.original, span, text)?;
+        // Even if all later text shrinks, these bytes must fit.
+        self.remaining = self
+            .remaining
+            .checked_sub(replacement.len())
+            .ok_or_else(|| document("edited text exceeds the XML part size limit"))?;
+        self.patches.push((span.range.clone(), replacement));
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<Option<Vec<u8>>> {
+        if self.patches.is_empty() {
+            return Ok(None);
+        }
+        // Count the unchanged ranges separately so a later deletion can
+        // offset an earlier addition when the final part still fits.
+        self.patches.sort_unstable_by_key(|(range, _)| range.start);
+        let mut unchanged = self.original.len();
+        let mut edited = 0;
+        let mut previous_end = 0;
+        for (range, raw) in &self.patches {
+            if range.start < previous_end {
+                return Err(document("overlapping XML edits"));
+            }
+            unchanged -= range.len();
+            edited += raw.len();
+            previous_end = range.end;
+        }
+        if unchanged > self.remaining {
+            return Err(document("edited XML exceeds the XML size limit"));
+        }
+        let mut result = Vec::with_capacity(unchanged + edited);
+        let mut position = 0;
+        for (range, raw) in self.patches {
+            result.extend_from_slice(&self.original[position..range.start]);
+            result.extend_from_slice(raw.as_bytes());
+            position = range.end;
+        }
+        result.extend_from_slice(&self.original[position..]);
+        Ok(Some(result))
+    }
 }
 
 impl ParsedXml {
@@ -89,9 +150,9 @@ impl ParsedXml {
         })
     }
 
-    pub(super) fn text(&self, node: NodeId) -> Option<&str> {
+    pub(super) fn payload(&self, node: NodeId) -> Option<(&str, &TextSpan)> {
         match &self.nodes[node].content {
-            Content::Text { value, .. } => Some(value),
+            Content::Text { value, span } => Some((value, span)),
             Content::Element { .. } => None,
         }
     }
@@ -131,43 +192,6 @@ impl ParsedXml {
             ancestor = self.nodes[node].parent;
         }
         None
-    }
-
-    pub(super) fn patched(
-        &self,
-        original: &[u8],
-        replacements: HashMap<NodeId, String>,
-        limit: usize,
-    ) -> Result<Option<Vec<u8>>> {
-        let mut patches = Vec::new();
-        let mut size = original.len();
-        for (node, replacement) in replacements {
-            let Content::Text { span, .. } = &self.nodes[node].content else {
-                return Err(document("missing original XML text location"));
-            };
-            let raw = preserve_base_spelling(original, span, &replacement)?;
-            size = size
-                .checked_sub(span.range.len())
-                .and_then(|size| size.checked_add(raw.len()))
-                .ok_or_else(|| document("edited XML size overflow"))?;
-            patches.push((span.range.clone(), raw));
-        }
-        if patches.is_empty() {
-            return Ok(None);
-        }
-        if size > limit {
-            return Err(document("edited XML exceeds the XML size limit"));
-        }
-        patches.sort_unstable_by_key(|(range, _)| range.start);
-        let mut result = Vec::with_capacity(size);
-        let mut position = 0;
-        for (range, raw) in patches {
-            result.extend_from_slice(&original[position..range.start]);
-            result.extend_from_slice(raw.as_bytes());
-            position = range.end;
-        }
-        result.extend_from_slice(&original[position..]);
-        Ok(Some(result))
     }
 
     pub(super) fn parse(bytes: &[u8], limits: Limits) -> Result<Self> {

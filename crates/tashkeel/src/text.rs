@@ -24,23 +24,25 @@ pub(crate) fn is_arabic_letter(character: char) -> bool {
 pub(crate) fn chunks<'a>(
     text: &'a str,
     scalar_limit: usize,
-    tokenizer: &tokenizer::Tokenizer,
-) -> Vec<&'a str> {
-    let mut result = Vec::new();
-    for sentence in text.split_inclusive(|c| {
+    tokenizer: &'a tokenizer::Tokenizer,
+) -> impl Iterator<Item = &'a str> + Clone {
+    text.split_inclusive(|c| {
         matches!(
             c,
             '\n' | '\r' | '\u{2028}' | '\u{2029}' | '.' | '!' | '?' | '؟' | '؛'
         )
-    }) {
-        let mut remaining = sentence;
-        while !remaining.is_empty() {
+    })
+    .flat_map(move |mut remaining| {
+        std::iter::from_fn(move || {
+            if remaining.is_empty() {
+                return None;
+            }
             let mut end = 0;
             let mut word_boundary = 0;
             let mut counter = tokenizer::TokenCounter::default();
-            for (scalars, (offset, c)) in remaining.char_indices().enumerate() {
+            for (offset, c) in remaining.char_indices().take(scalar_limit) {
                 let next = tokenizer.count_after(counter, c);
-                if scalars == scalar_limit || next.positions > tokenizer.position_limit() {
+                if next.positions > tokenizer.position_limit() {
                     break;
                 }
                 counter = next;
@@ -55,11 +57,11 @@ pub(crate) fn chunks<'a>(
             if end < remaining.len() && word_boundary > 0 {
                 end = word_boundary;
             }
-            result.push(&remaining[..end]);
-            remaining = &remaining[end..];
-        }
-    }
-    result
+            let (chunk, rest) = remaining.split_at(end);
+            remaining = rest;
+            Some(chunk)
+        })
+    })
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::Context;
-use tashkeel::{Diacritizer, InferenceOptions, Progress};
+use tashkeel::Progress;
 
 use crate::cli::{Args, Command, ModelCommand};
 use crate::document::Document;
@@ -123,19 +123,7 @@ fn diacritize(args: &Args, cancellation: &Cancellation) -> anyhow::Result<()> {
     cancellation.check()?;
     let document = document?;
     let output = Output::prepare(args.output.as_deref(), args.force)?;
-    setup::check_runtime_path(args.ort_library.as_deref())?;
-    let directory = setup::model_directory(args, cancellation);
-    cancellation.check()?;
-    let directory = directory?;
-    let options = InferenceOptions {
-        threads: args.threads,
-        chunk_size: args.chunk_size,
-        runtime_path: args.ort_library.clone(),
-    };
-    let model = args.model;
-    let mut diacritizer = cancellation.run_blocking(move || {
-        Diacritizer::load(model, &directory, options).context("loading the selected model; install CPU ONNX Runtime and pass --ort-library PATH (see the README for setup instructions)")
-    })?;
+    let mut diacritizer = setup::load(args, cancellation)?;
     let mut progress = ProgressOutput::new(args.quiet);
     let result = document.transform(|text| {
         cancellation.check()?;

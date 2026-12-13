@@ -17,6 +17,7 @@ pub(crate) enum Document {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
+    Stdin,
     Text,
     Docx,
 }
@@ -25,24 +26,36 @@ fn extension(path: &Path) -> Option<String> {
     path.extension()?.to_str().map(str::to_ascii_lowercase)
 }
 
-fn input_format(path: &Path) -> Result<Format, ValidationError> {
+fn input_format(path: &Path) -> Result<Format, &'static str> {
     if path == Path::new("-") {
-        return Ok(Format::Text);
+        return Ok(Format::Stdin);
     }
     match extension(path).as_deref() {
         Some("txt") => Ok(Format::Text),
         Some("docx") => Ok(Format::Docx),
-        Some("doc") => Err(ValidationError::field("INPUT")
-            .reason("legacy .doc files are not supported; convert the document to .docx first")),
-        _ => Err(ValidationError::field("INPUT")
-            .reason("expected one .txt or .docx file, or - for UTF-8 text from stdin")),
+        Some("doc") => {
+            Err("legacy .doc files are not supported; convert the document to .docx first")
+        }
+        _ => Err("expected one .txt or .docx file, or - for UTF-8 text from stdin"),
     }
+}
+
+pub(crate) fn nonempty_path(
+    flag: &'static str,
+    path: Option<&Path>,
+) -> Result<(), ValidationError> {
+    if path.is_some_and(|path| path.as_os_str().is_empty()) {
+        return Err(ValidationError::field(flag).reason("must not be an empty path"));
+    }
+    Ok(())
 }
 
 /// Check format and destination arguments without filesystem or network access.
 pub(crate) fn validate_paths(args: &Args) -> Result<(), ValidationError> {
     let format = match (&args.input, &args.text) {
-        (Some(path), None) => input_format(path)?,
+        (Some(path), None) => {
+            input_format(path).map_err(|reason| ValidationError::field("INPUT").reason(reason))?
+        }
         (None, Some(_)) => Format::Text,
         _ => {
             return Err(
@@ -51,9 +64,7 @@ pub(crate) fn validate_paths(args: &Args) -> Result<(), ValidationError> {
         }
     };
     let output = args.output.as_deref();
-    if output.is_some_and(|path| path.as_os_str().is_empty()) {
-        return Err(ValidationError::field("--output").reason("must not be an empty path"));
-    }
+    nonempty_path("--output", output)?;
     if format == Format::Docx {
         if output.and_then(extension).as_deref() != Some("docx") {
             return Err(ValidationError::field("--output")
@@ -77,7 +88,8 @@ impl Document {
     }
 
     fn read_path(path: &Path) -> anyhow::Result<Self> {
-        if path == Path::new("-") {
+        let format = input_format(path).map_err(anyhow::Error::msg)?;
+        if format == Format::Stdin {
             return Self::read_text(io::stdin().lock()).context("reading UTF-8 text from stdin");
         }
         let metadata =
@@ -87,7 +99,7 @@ impl Document {
             "input {} is not a regular file",
             path.display()
         );
-        if extension(path).as_deref() == Some("docx") {
+        if format == Format::Docx {
             let maximum = tashkeel::docx::Limits::default().max_archive_bytes;
             ensure!(
                 metadata.len() <= u64::try_from(maximum)?,

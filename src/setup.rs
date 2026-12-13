@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use tashkeel::models;
+use tashkeel::{Diacritizer, InferenceOptions, Model, models};
 
 use crate::Cancellation;
 use crate::cli::{Args, Download};
@@ -19,8 +19,25 @@ fn cache_directory(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
         .context("cannot locate the user cache directory; pass --cache-dir DIR")
 }
 
+/// Validate explicit local paths before preparing weights or starting the runtime.
+pub(crate) fn load(args: &Args, cancellation: &Cancellation) -> anyhow::Result<Diacritizer> {
+    check_runtime_path(args.ort_library.as_deref())?;
+    let directory = model_directory(args, cancellation);
+    cancellation.check()?;
+    let directory = directory?;
+    let options = InferenceOptions {
+        threads: args.threads,
+        chunk_size: args.chunk_size,
+        runtime_path: args.ort_library.clone(),
+    };
+    let model = args.model;
+    cancellation.run_blocking(move || {
+        Diacritizer::load(model, &directory, options).context("loading the selected model; install CPU ONNX Runtime and pass --ort-library PATH (see the README for setup instructions)")
+    })
+}
+
 /// Local model directories and offline caches are always verified without network access.
-pub(crate) fn model_directory(args: &Args, cancellation: &Cancellation) -> anyhow::Result<PathBuf> {
+fn model_directory(args: &Args, cancellation: &Cancellation) -> anyhow::Result<PathBuf> {
     let model = args.model;
     if let Some(directory) = &args.model_dir {
         let directory = directory.clone();
@@ -41,23 +58,29 @@ pub(crate) fn model_directory(args: &Args, cancellation: &Cancellation) -> anyho
             Ok(directory)
         });
     }
-    if !args.quiet {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "Preparing verified {} model files in {}",
-            args.model,
-            cache.display()
-        );
-    }
-    cancellation.run_blocking(move || {
-        models::ensure(model, &cache).with_context(|| {
-            format!("preparing {model} model; check network access or supply verified files with --model-dir DIR")
-        })
+    prepare_cache(model, cache, args.quiet, cancellation).with_context(|| {
+        format!("preparing {model} model; check network access or supply verified files with --model-dir DIR")
     })
 }
 
+fn prepare_cache(
+    model: Model,
+    cache: PathBuf,
+    quiet: bool,
+    cancellation: &Cancellation,
+) -> anyhow::Result<PathBuf> {
+    if !quiet {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Preparing verified {model} model files in {}",
+            cache.display()
+        );
+    }
+    cancellation.run_blocking(move || Ok(models::ensure(model, &cache)?))
+}
+
 /// Reject a missing explicit library before any model download.
-pub(crate) fn check_runtime_path(path: Option<&Path>) -> anyhow::Result<()> {
+fn check_runtime_path(path: Option<&Path>) -> anyhow::Result<()> {
     if let Some(path) = path {
         let metadata = fs::metadata(path).with_context(|| {
             format!("reading ONNX Runtime library {}; install CPU ONNX Runtime and pass --ort-library PATH (see the README for setup instructions)", path.display())
@@ -74,18 +97,8 @@ pub(crate) fn check_runtime_path(path: Option<&Path>) -> anyhow::Result<()> {
 /// Download weights without initializing the native runtime, then print their directory.
 pub(crate) fn download(args: &Download, cancellation: &Cancellation) -> anyhow::Result<()> {
     let cache = cache_directory(args.cache_dir.as_deref())?;
-    if !args.quiet {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "Preparing verified {} model files in {}",
-            args.model,
-            cache.display()
-        );
-    }
-    let model = args.model;
-    let directory = cancellation.run_blocking(move || {
-        models::ensure(model, &cache).with_context(|| format!("downloading and verifying {model}"))
-    })?;
+    let directory = prepare_cache(args.model, cache, args.quiet, cancellation)
+        .with_context(|| format!("downloading and verifying {}", args.model))?;
     writeln!(io::stdout().lock(), "{}", directory.display())?;
     Ok(())
 }
