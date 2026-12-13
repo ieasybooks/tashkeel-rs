@@ -7,8 +7,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, ensure};
 use tashkeel::{Diacritizer, InferenceOptions, Model, models};
 
-use crate::Cancellation;
-use crate::cli::{Args, Download};
+use crate::cancellation::Cancellation;
+use crate::cli::Download;
+
+pub(crate) struct ModelSetup {
+    pub model: Model,
+    pub model_dir: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+    pub offline: bool,
+    pub options: InferenceOptions,
+}
 
 fn cache_directory(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
     if let Some(path) = explicit {
@@ -19,48 +27,46 @@ fn cache_directory(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
         .context("cannot locate the user cache directory; pass --cache-dir DIR")
 }
 
-/// Validate explicit local paths before preparing weights or starting the runtime.
-pub(crate) fn load(args: &Args, cancellation: &Cancellation) -> anyhow::Result<Diacritizer> {
-    check_runtime_path(args.ort_library.as_deref())?;
-    let directory = model_directory(args, cancellation);
-    cancellation.check()?;
-    let directory = directory?;
-    let options = InferenceOptions {
-        threads: args.threads,
-        chunk_size: args.chunk_size,
-        runtime_path: args.ort_library.clone(),
-    };
-    let model = args.model;
-    cancellation.run_blocking(move || {
-        Diacritizer::load(model, &directory, options).context("loading the selected model; install CPU ONNX Runtime and pass --ort-library PATH (see the README for setup instructions)")
-    })
-}
+impl ModelSetup {
+    pub(crate) fn load(
+        self,
+        quiet: bool,
+        cancellation: &Cancellation,
+    ) -> anyhow::Result<Diacritizer> {
+        check_runtime_path(self.options.runtime_path.as_deref())?;
+        let directory = self.model_directory(quiet, cancellation);
+        cancellation.check()?;
+        let directory = directory?;
+        cancellation.run_blocking(move || {
+            Diacritizer::load(self.model, &directory, self.options).context("loading the selected model; install CPU ONNX Runtime and pass --ort-library PATH (see the README for setup instructions)")
+        })
+    }
 
-/// Local model directories and offline caches are always verified without network access.
-fn model_directory(args: &Args, cancellation: &Cancellation) -> anyhow::Result<PathBuf> {
-    let model = args.model;
-    if let Some(directory) = &args.model_dir {
-        let directory = directory.clone();
-        return cancellation.run_blocking(move || {
+    fn model_directory(&self, quiet: bool, cancellation: &Cancellation) -> anyhow::Result<PathBuf> {
+        let model = self.model;
+        let directory = if let Some(directory) = &self.model_dir {
+            directory.clone()
+        } else {
+            let cache = cache_directory(self.cache_dir.as_deref())?;
+            if !self.offline {
+                return prepare_cache(model, cache, quiet, cancellation).with_context(|| {
+                    format!("preparing {model} model; check network access or supply verified files with --model-dir DIR")
+                });
+            }
+            models::model_dir(model, &cache)
+        };
+        let explicit = self.model_dir.is_some();
+        cancellation.run_blocking(move || {
             models::verify(model, &directory).with_context(|| {
-                format!("verifying --model-dir {} for {model}; supply the pinned files for this model (no downloads are attempted with --model-dir)", directory.display())
+                if explicit {
+                    format!("verifying --model-dir {} for {model}; supply the pinned files for this model (no downloads are attempted with --model-dir)", directory.display())
+                } else {
+                    format!("offline: {model} model files are missing or invalid in {}; run `tashkeel models download --model {model}` with this --cache-dir while online, or pass --model-dir DIR", directory.display())
+                }
             })?;
             Ok(directory)
-        });
+        })
     }
-    let cache = cache_directory(args.cache_dir.as_deref())?;
-    if args.offline {
-        let directory = models::model_dir(model, &cache);
-        return cancellation.run_blocking(move || {
-            models::verify(model, &directory).with_context(|| {
-                format!("offline: {model} model files are missing or invalid in {}; run `tashkeel models download --model {model}` with this --cache-dir while online, or pass --model-dir DIR", directory.display())
-            })?;
-            Ok(directory)
-        });
-    }
-    prepare_cache(model, cache, args.quiet, cancellation).with_context(|| {
-        format!("preparing {model} model; check network access or supply verified files with --model-dir DIR")
-    })
 }
 
 fn prepare_cache(

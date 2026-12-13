@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use tempfile::NamedTempFile;
 
-use crate::Cancellation;
+use crate::cancellation::Cancellation;
 
 /// A destination prepared before model setup, without truncating any existing file.
 pub(crate) enum Output {
@@ -115,10 +115,9 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::atomic::Ordering;
 
     use super::Output;
-    use crate::Cancellation;
+    use crate::cancellation::Cancellation;
 
     #[test]
     fn a_destination_created_during_inference_is_not_overwritten() {
@@ -159,7 +158,7 @@ mod tests {
         let path = directory.path().join("result.txt");
         fs::write(&path, "original").unwrap();
         let cancellation = Cancellation::default();
-        cancellation.0.store(true, Ordering::Relaxed);
+        cancellation.interrupt();
         let output = Output::prepare(Some(&path), true).unwrap();
         assert!(output.write(b"unfinished", &cancellation).is_err());
         drop(Output::prepare(Some(&path), true).unwrap());
@@ -173,7 +172,7 @@ mod tests {
         let path = directory.path().join("result.txt");
         let cancellation = Cancellation::default();
         let output = Output::prepare(Some(&path), false).unwrap();
-        cancellation.0.store(true, Ordering::Relaxed);
+        cancellation.interrupt();
         assert!(output.write(b"unfinished", &cancellation).is_err());
         assert!(!path.exists());
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
