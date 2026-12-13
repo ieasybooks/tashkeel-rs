@@ -7,7 +7,6 @@ checkpoint's serialized hard-sigmoid setting does not describe those semantics.
 """
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
@@ -17,16 +16,12 @@ import onnx
 from onnx import TensorProto as T, helper as H, numpy_helper as N
 
 from output_paths import check_output_paths
+from shakkelha import MODEL_SHA256, sha256
 
 COMMIT = "2214779456a905964d764dc4921fb70aa0d0aab6"
 CHECKPOINT = "models/rnn_models/3_normalized_model/big_data/lstm/avg_20.ckpt"
 CHECKPOINT_SHA256 = "46b18b13c3e3f9a45434d1ba70086e0ab6556456b6e3282b02bfb16ec4eed1ca"
 GPU_SHA256 = "d737aafeaa5b9ac277a306219ad30d425e103993351cbf288707af97fefe0aa8"
-MODEL_SHA256 = "41ed03075e80847aaef2bfdb65f123b7f225ff6a179a507b1ec3e6152184fa71"
-
-
-def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def read_checkpoint(path, expected_hash):

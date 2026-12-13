@@ -8,8 +8,6 @@ corpus and CPU pipeline, not general quality or live historical GPU equivalence.
 """
 
 import argparse
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,18 +17,12 @@ import sys
 import time
 
 from output_paths import check_output_paths
+from shakkelha import EVALUATOR_SHA256, MODEL_SHA256, score_files, sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLD_SHA256 = "4e851ff836f0a178abb15d9f4a8bcf92748b77cc0d67030d9fae2fbe698baa12"
-EVALUATOR_SHA256 = "535b729c349965bfcb6863fc65c06a5465d3b900128ce19ce135998620e32fc8"
-MODEL_SHA256 = "41ed03075e80847aaef2bfdb65f123b7f225ff6a179a507b1ec3e6152184fa71"
 VOCABULARY_SHA256 = "e81c0a089cbfd95eaef3d7130c2c3e1f0cc5f7471f9c4e71f807b7ebba1eccb1"
 MARKS = frozenset(chr(code) for code in range(0x064B, 0x0653))
-
-
-def sha256(path):
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def strip_marks(text):
@@ -114,19 +106,10 @@ def main():
     print(f"Inference finished in {elapsed:.1f}s; exact source preserved; scoring four settings", flush=True)
 
     sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location("fadel_evaluator", args.evaluator)
-    evaluator = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(evaluator)
-    classes = [vocabulary["classes"][str(index)] for index in range(1, 15)]
-    scores = []
+    results = score_files(args.evaluator, vocabulary, args.gold, {"rust_cli_default": output_path})
     comparisons = []
-    for case_endings, include_no_diacritic in [(True, True), (False, True), (True, False), (False, False)]:
-        settings = {"case_endings": case_endings, "include_no_diacritic": include_no_diacritic}
-        kwargs = {"case_ending": case_endings, "no_diacritic": include_no_diacritic}
-        score = dict(settings)
-        for metric, calculate in [("DER_percent", evaluator.calculate_der), ("WER_percent", evaluator.calculate_wer)]:
-            score[metric] = calculate(args.gold, output_path, vocabulary["arabic_letters"], classes, "Fadel", **kwargs)
-        scores.append(score)
+    for score in results["rust_cli_default"]:
+        settings = {key: score[key] for key in ("case_endings", "include_no_diacritic")}
         comparison = dict(settings)
         for name in ["onnx", "published"]:
             reference = next(item for item in baseline["fadel_evaluator"]["results"][name]
@@ -160,7 +143,7 @@ def main():
         "inference_wall_seconds": round(elapsed, 3),
         "timing_note": "Single shared-host run; not a benchmark",
         "fadel_evaluator": {"path": str(args.evaluator), "sha256": EVALUATOR_SHA256,
-                            "style": "Fadel", "results": {"rust_cli_default": scores}},
+                            "style": "Fadel", "results": results},
         "whole_line_comparison": {"baseline_path": str(args.baseline), "baseline_sha256": sha256(args.baseline),
                                   "scope": baseline["scope"], "results": comparisons,
                                   "delta_note": "CLI minus existing whole-line scores, in percentage points; upstream scores round to two decimals"},

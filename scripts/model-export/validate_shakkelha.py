@@ -11,18 +11,17 @@ for variable in ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"]:
     os.environ[variable] = "1"
 
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 
+from export_shakkelha import load_weights, reference
 from output_paths import check_output_paths
-from export_shakkelha import MODEL_SHA256, load_weights, reference, sha256
+from shakkelha import EVALUATOR_SHA256, MODEL_SHA256, score_files, sha256
 
 VOCABULARY = Path(__file__).resolve().parents[2] / "crates/tashkeel/data/shakkelha.json"
-EVALUATOR_SHA256 = "535b729c349965bfcb6863fc65c06a5465d3b900128ce19ce135998620e32fc8"
 
 
 def main():
@@ -120,11 +119,6 @@ def main():
     args.output.write_text("\n".join(predicted) + "\n", encoding="utf-8")
     report["saved_output_comparison"] = {"lines": len(gold), "exact_lines": exact, "base_positions": total, "different_labels": differences}
     if args.evaluator:
-        if sha256(args.evaluator) != EVALUATOR_SHA256:
-            raise ValueError("evaluator differs from pinned upstream source")
-        spec = importlib.util.spec_from_file_location("fadel_evaluator", args.evaluator)
-        evaluator = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(evaluator)
         # The original functions accept filenames. Isolate stripped inputs used
         # above so line limits and final-newline handling match exactly.
         from tempfile import TemporaryDirectory
@@ -133,16 +127,11 @@ def main():
             for name, lines in [("gold", gold), ("published", published), ("onnx", predicted)]:
                 paths[name] = Path(directory) / (name + ".txt")
                 paths[name].write_text("\n".join(lines) + "\n", encoding="utf-8")
-            classes = [vocabulary["classes"][str(i)] for i in range(1, 15)]
-            report["fadel_evaluator"] = {"sha256": EVALUATOR_SHA256, "results": {}}
-            for name in ["published", "onnx"]:
-                results = []
-                for case_ending, no_diacritic in [(True, True), (False, True), (True, False), (False, False)]:
-                    kwargs = {"case_ending": case_ending, "no_diacritic": no_diacritic}
-                    der = evaluator.calculate_der(paths["gold"], paths[name], arabic, classes, "Fadel", **kwargs)
-                    wer = evaluator.calculate_wer(paths["gold"], paths[name], arabic, classes, "Fadel", **kwargs)
-                    results.append({"case_endings": case_ending, "include_no_diacritic": no_diacritic, "DER_percent": der, "WER_percent": wer})
-                report["fadel_evaluator"]["results"][name] = results
+            report["fadel_evaluator"] = {
+                "sha256": EVALUATOR_SHA256,
+                "results": score_files(args.evaluator, vocabulary, paths["gold"],
+                                       {"published": paths["published"], "onnx": paths["onnx"]}),
+            }
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 
