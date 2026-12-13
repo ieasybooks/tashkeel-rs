@@ -286,8 +286,7 @@ impl ParsedXml {
                     return Ok(xml);
                 }
                 Event::PI(pi) => {
-                    let target = std::str::from_utf8(pi.target())
-                        .map_err(|_| document("invalid XML processing instruction"))?;
+                    let target = pi.target();
                     if target.eq_ignore_ascii_case("xml") || !valid_ncname(target) {
                         return Err(document("invalid XML processing instruction target"));
                     }
@@ -300,11 +299,6 @@ impl ParsedXml {
 }
 
 fn element_content(element: &quick_xml::events::BytesStart<'_>, limit: usize) -> Result<Content> {
-    let utf8 = |raw: &[u8]| {
-        std::str::from_utf8(raw)
-            .map(str::to_owned)
-            .map_err(|_| document("invalid XML name"))
-    };
     let mut attrs = Vec::new();
     let mut names = HashSet::new();
     for (index, attribute) in element.attributes().with_checks(false).enumerate() {
@@ -313,12 +307,12 @@ fn element_content(element: &quick_xml::events::BytesStart<'_>, limit: usize) ->
         }
         let attribute =
             attribute.map_err(|err| document(format!("invalid XML attribute: {err}")))?;
-        if attribute.value.contains(&b'<') {
+        if attribute.value.contains('<') {
             return Err(document("literal < in XML attribute"));
         }
         let name = attribute.key.0;
         // Bound inherited namespace values before expanded-name hashing.
-        if (name == b"xmlns" || name.starts_with(b"xmlns:"))
+        if (name == "xmlns" || name.starts_with("xmlns:"))
             && attribute.value.len() > MAX_NAMESPACE_DECLARATION_BYTES
         {
             return Err(document(
@@ -331,10 +325,10 @@ fn element_content(element: &quick_xml::events::BytesStart<'_>, limit: usize) ->
         let value = attribute
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|err| document(format!("invalid XML attribute value: {err}")))?;
-        attrs.push((utf8(name)?, value.into_owned()));
+        attrs.push((name.to_owned(), value.into_owned()));
     }
     Ok(Content::Element {
-        name: utf8(element.name().as_ref())?,
+        name: element.name().0.to_owned(),
         attrs,
     })
 }
@@ -344,8 +338,7 @@ fn validate_declaration(decl: &quick_xml::events::BytesDecl<'_>) -> Result<()> {
 
     // The declaration has a fixed order. Looking up individual attributes
     // would miss duplicates, unknown fields and malformed trailing values.
-    let raw = std::str::from_utf8(decl).map_err(|_| document("invalid XML declaration"))?;
-    let mut attrs = Attributes::new(raw, "xml".len());
+    let mut attrs = Attributes::new(decl, "xml".len());
     let mut next = || {
         attrs
             .next()
@@ -353,21 +346,21 @@ fn validate_declaration(decl: &quick_xml::events::BytesDecl<'_>) -> Result<()> {
             .map_err(|err| document(err.to_string()))
     };
     let version = next()?.ok_or_else(|| document("missing XML version"))?;
-    if version.key.0 != b"version" || version.value.as_ref() != b"1.0" {
+    if version.key.0 != "version" || version.value.as_ref() != "1.0" {
         return Err(document("only XML version 1.0 is supported"));
     }
     let mut field = next()?;
     if let Some(encoding) = &field
-        && encoding.key.0 == b"encoding"
+        && encoding.key.0 == "encoding"
     {
-        if !encoding.value.eq_ignore_ascii_case(b"utf-8") {
+        if !encoding.value.eq_ignore_ascii_case("utf-8") {
             return Err(document("only UTF-8 DOCX XML parts are supported"));
         }
         field = next()?;
     }
     if let Some(standalone) = field
-        && (standalone.key.0 != b"standalone"
-            || !matches!(standalone.value.as_ref(), b"yes" | b"no")
+        && (standalone.key.0 != "standalone"
+            || !matches!(standalone.value.as_ref(), "yes" | "no")
             || next()?.is_some())
     {
         return Err(document("invalid XML declaration"));

@@ -78,7 +78,7 @@ fn host_environment(
 }
 
 #[test]
-#[ignore = "requires both pinned local models and CPU ONNX Runtime API 31"]
+#[ignore = "requires both pinned local models and the pinned CPU ONNX Runtime SDK"]
 fn host_environment_keeps_cpu_sessions_and_lifetime() {
     let runtime = configured_path("ORT_DYLIB_PATH");
     let shakkelha_dir = configured_path("TASHKEEL_TEST_SHAKKELHA_DIR");

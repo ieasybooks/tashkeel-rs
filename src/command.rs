@@ -29,7 +29,7 @@ pub(crate) fn parse() -> Result<Command, ExitCode> {
             code: 2,
         })
     })?;
-    // Usage 7.1.2 treats a leading lone dash as a subcommand name. Route the
+    // Usage treats a leading lone dash as a subcommand name. Route the
     // conventional stdin shorthand explicitly; completion input is untouched.
     if argv.first().is_some_and(|word| word == "-") {
         argv.insert(0, OsString::from("diacritize"));
