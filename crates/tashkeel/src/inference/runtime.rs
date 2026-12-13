@@ -9,7 +9,6 @@ use ort::{
     value::{Outlet, Tensor, TensorElementType, ValueType},
 };
 
-use super::CATT_POSITIONS;
 use crate::{Error, InferenceOptions, Model, Result, models};
 
 const CATT_WIDTH: i64 = 512;
@@ -285,9 +284,10 @@ impl Backend {
                 predictions(shape, scores, ids.len(), Model::Shakkelha.class_count())
             }
             Self::Catt { encoder, decoder } => {
-                if ids.len() > CATT_POSITIONS {
+                let limit = Model::Catt.position_limit();
+                if ids.len() > limit {
                     return Err(failure(format!(
-                        "CATT supports at most {CATT_POSITIONS} normalized positions per chunk"
+                        "CATT supports at most {limit} normalized positions per chunk"
                     )));
                 }
                 // There is no padding at batch one, so the full attention mask

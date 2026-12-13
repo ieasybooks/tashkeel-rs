@@ -42,7 +42,7 @@ pub(crate) fn chunks<'a>(
             let mut counter = tokenizer::TokenCounter::default();
             for (offset, c) in remaining.char_indices().take(scalar_limit) {
                 let next = tokenizer.count_after(counter, c);
-                if next.positions > tokenizer.position_limit() {
+                if !tokenizer.fits(next) {
                     break;
                 }
                 counter = next;
